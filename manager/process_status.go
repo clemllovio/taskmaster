@@ -1,5 +1,7 @@
 package manager
 
+import "time"
+
 type State string
 
 const (

@@ -1,7 +1,14 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"taskmaster/manager"
+)
+
+var cmd string = ""
 
 func main() {
-	fmt.Println("Hello, World!")
+    cmd, args, error:= manager.SplitCmd(cmd)
+
+	fmt.Println(cmd, args, error)
 }
