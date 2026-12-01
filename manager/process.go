@@ -1,23 +1,93 @@
 package manager
 
 import (
-	"fmt"
-    "strings"
 	"errors"
+	"strings"
 )
 
 var (
-	errEmptyCmd	= errors.New("empty command")
+	errEmptyCmd          = errors.New("empty command")
+	errTrailingBackslash = errors.New("trailing backslash")
+	errUnclosedQuote     = errors.New("unclosed quote")
 )
 
-func SplitCmd(cmd string) (string, []string, error){
-	var splittedCmd []string = strings.Fields(cmd)
+type quoteState int
 
+const (
+	stateNormal quoteState = iota
+	stateSingle
+	stateDouble
+)
 
-	if len(splittedCmd) == 0 {
+func splitCmd(cmd string) (string, []string, error) {
+	runes := []rune(cmd)
+	var splittedCmd []string
+	var currentWord strings.Builder
+	inWord := false
+	state := stateNormal
+
+	addWord := func() {
+		if inWord {
+			splittedCmd = append(splittedCmd, currentWord.String())
+			currentWord.Reset()
+			inWord = false
+		}
+	}
+
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+
+		switch state {
+		case stateNormal:
+			switch r {
+			case ' ', '\t', '\n':
+				addWord()
+			case '\'':
+				state = stateSingle
+				inWord = true
+			case '"':
+				state = stateDouble
+				inWord = true
+			case '\\':
+				if i+1 >= len(runes) {
+					return "", nil, errTrailingBackslash
+				}
+				i++
+				currentWord.WriteRune(runes[i])
+				inWord = true
+			default:
+				currentWord.WriteRune(r)
+				inWord = true
+			}
+
+		case stateSingle:
+			if r == '\'' {
+				state = stateNormal
+			} else {
+				currentWord.WriteRune(r)
+			}
+
+		case stateDouble:
+			switch {
+			case r == '"':
+				state = stateNormal
+			case r == '\\' && i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\'):
+				i++
+				currentWord.WriteRune(runes[i])
+			default:
+				currentWord.WriteRune(r)
+			}
+		}
+	}
+
+	if state != stateNormal {
+		return "", nil, errUnclosedQuote
+	}
+	addWord()
+
+	if len(splittedCmd) == 0 || splittedCmd[0] == "" {
 		return "", nil, errEmptyCmd
 	}
 
-	// return cmd, args, error
 	return splittedCmd[0], splittedCmd[1:], nil
 }

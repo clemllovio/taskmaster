@@ -60,5 +60,6 @@ supervisorctl restart all
 ```
 
 ## Source
-
 https://supervisord.org/subprocess.html#process-states
+https://algomaster.io/learn/go/string-builder 
+https://go.dev/wiki/Iota

@@ -5,7 +5,7 @@ import (
 	"taskmaster/manager"
 )
 
-var cmd string = ""
+var cmd string = `a 'b' "c" \d`
 
 func main() {
     cmd, args, error:= manager.SplitCmd(cmd)

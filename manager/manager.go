@@ -2,14 +2,13 @@ package manager
 
 import (
 	"errors"
-	
 	"taskmaster/config"
 )
 
 var (
 	ErrUnknownProgram = errors.New("unknown program")
 	ErrAlreadyRunning = errors.New("already running")
-	ErrNotRunning = errors.New("not running")
+	ErrNotRunning     = errors.New("not running")
 )
 
 type Manager interface {
