@@ -66,3 +66,5 @@ https://go.dev/wiki/Iota
 https://pkg.go.dev/os/exec
 https://pkg.go.dev/os#OpenFile
 https://gobyexample.com/defer
+https://www.kanthi.in/books/html/Go/content/17-systems-programming/144-env-user-cwd-umask.html
+https://github.com/golang/go/issues/56016
