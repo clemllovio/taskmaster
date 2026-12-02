@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"os/exec"
+	"taskmaster/config"
 )
 
 var (
@@ -93,13 +94,66 @@ func splitCmd(cmd string) (string, []string, error) {
 	return splittedCmd[0], splittedCmd[1:], nil
 }
 
-func startCmd(command string) (*exec.Cmd, error) {
-	prog, args, err := splitCmd(command)
+func buildCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
+	prog, args, err := splitCmd(cfg.Cmd)
 	if err != nil {
 		return nil, err
 	}
 
 	cmd := exec.Command(prog, args...)
+	
+	if cfg.WorkingDir != "" {
+		cmd.Dir = cfg.WorkingDir
+	}
+
+	if len(cfg.Env) > 0 {
+		cmd.Env = append(os.Environ(), cfg.Env...)
+	}
+
+	return cmd, nil
+}
+
+func openLogFile(path string) (*os.File, error) {
+	if path == "" {
+		return nil, nil
+	}
+	return os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+}
+
+func closeLogFile(file *os.File) {
+	var err error
+
+	if file != nil {
+		file.Close()
+		// log the error
+	}
+}
+
+func startCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
+	cmd, err := buildCmd(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	stdout, err := openLogFile(cfg.StdoutLogfile)
+	if err != nil {
+		return nil, err
+	}
+	defer closeLogFile(stdout)
+	
+	stderr, err := openLogFile(cfg.StderrLogfile)
+	if err != nil {
+		return nil, err
+	}
+	defer closeLogFile(stderr)
+
+	if stdout != nil {
+		cmd.Stdout = stdout
+	}
+	if stderr != nil {
+		cmd.Stderr = stderr
+	}
+
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

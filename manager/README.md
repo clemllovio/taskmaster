@@ -64,3 +64,5 @@ https://supervisord.org/subprocess.html#process-states
 https://algomaster.io/learn/go/string-builder 
 https://go.dev/wiki/Iota
 https://pkg.go.dev/os/exec
+https://pkg.go.dev/os#OpenFile
+https://gobyexample.com/defer
