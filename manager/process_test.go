@@ -127,3 +127,46 @@ func TestStartCmd_Errors(t *testing.T) {
 		})
 	}
 }
+
+// --------------------------- Tests for waitCmd ---------------------------
+func TestWaitCmd_ExitCodes(t *testing.T) {
+	tests := []struct {
+		command string
+		want    int
+	}{
+		{"true", 0},
+		{"false", 1},
+		{`sh -c "exit 3"`, 3},
+		{`sh -c "exit 42"`, 42},
+	}
+	for _, tc := range tests {
+		t.Run(tc.command, func(t *testing.T) {
+			cmd, err := startCmd(tc.command)
+			if err != nil {
+				t.Fatalf("startCmd : %v", err)
+			}
+			code, err := waitCmd(cmd)
+			if err != nil {
+				t.Fatalf("waitCmd : %v", err)
+			}
+			if code != tc.want {
+				t.Errorf("code = %d, attendu %d", code, tc.want)
+			}
+		})
+	}
+}
+
+func TestWaitCmd_KilledBySignal(t *testing.T) {
+	cmd, err := startCmd("sleep 10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Process.Kill()
+	code, err := waitCmd(cmd)
+	if err != nil {
+		t.Fatalf("erreur inattendue : %v", err)
+	}
+	if code != -1 {
+		t.Errorf("code = %d, attendu -1 (tué par signal)", code)
+	}
+}

@@ -106,3 +106,17 @@ func startCmd(command string) (*exec.Cmd, error) {
 
 	return cmd, nil
 }
+
+func waitCmd(cmd *exec.Cmd) (int,error) {
+	err := cmd.Wait()
+	if err == nil {
+		return 0, nil
+	}
+
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), nil
+	}
+
+	return -1, err
+}
