@@ -3,6 +3,7 @@ package manager
 import (
 	"errors"
 	"strings"
+	"os/exec"
 )
 
 var (
@@ -90,4 +91,18 @@ func splitCmd(cmd string) (string, []string, error) {
 	}
 
 	return splittedCmd[0], splittedCmd[1:], nil
+}
+
+func startCmd(command string) (*exec.Cmd, error) {
+	prog, args, err := splitCmd(command)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := exec.Command(prog, args...)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	return cmd, nil
 }

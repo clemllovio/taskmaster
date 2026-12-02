@@ -3,8 +3,12 @@ package manager
 import (
 	"slices"
 	"testing"
+	"os/exec"
+	"syscall"
+	"time"
 )
 
+// --------------------------- Tests for splitCmd ---------------------------
 func TestSplitCmd(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -51,6 +55,74 @@ func TestSplitCmd(t *testing.T) {
 			}
 			if !slices.Equal(args, tc.wantArgs) {
 				t.Errorf("arguments = %q, attendus %q", args, tc.wantArgs)
+			}
+		})
+	}
+}
+
+// --------------------------- Tests for startCmd ---------------------------
+func stopCmd(cmd *exec.Cmd) {
+	cmd.Process.Kill()
+	cmd.Wait()
+}
+
+func TestStartCmd_Valid(t *testing.T) {
+	cmd, err := startCmd("sleep 2")
+	if err != nil {
+		t.Fatalf("erreur inattendue : %v", err)
+	}
+	defer stopCmd(cmd)
+
+	if cmd.Process.Pid <= 0 {
+		t.Errorf("PID invalide : %d", cmd.Process.Pid)
+	}
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Errorf("le process devrait être vivant : %v", err)
+	}
+}
+
+func TestStartCmd_ReturnsImmediately(t *testing.T) {
+	start := time.Now()
+	cmd, err := startCmd("sleep 2")
+	if err != nil {
+		t.Fatalf("erreur inattendue : %v", err)
+	}
+	defer stopCmd(cmd)
+
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("startCmd a bloqué %v", elapsed)
+	}
+}
+
+func TestStartCmd_Quotes(t *testing.T) {
+	cmd, err := startCmd(`sh -c "sleep 1; exit 3"`)
+	if err != nil {
+		t.Fatalf("erreur inattendue : %v", err)
+	}
+	defer stopCmd(cmd)
+
+	if len(cmd.Args) != 3 || cmd.Args[2] != "sleep 1; exit 3" {
+		t.Errorf("arguments inattendus : %q", cmd.Args)
+	}
+}
+
+func TestStartCmd_Errors(t *testing.T) {
+	inputs := []string{
+		"",
+		"   ",
+		`echo "abc`,
+		"commande_qui_nexiste_pas",
+		"/etc/passwd",
+	}
+	for _, in := range inputs {
+		t.Run(in, func(t *testing.T) {
+			cmd, err := startCmd(in)
+			if err == nil {
+				stopCmd(cmd)
+				t.Fatalf("une erreur était attendue pour %q", in)
+			}
+			if cmd != nil {
+				t.Errorf("cmd devrait être nil, reçu %v", cmd)
 			}
 		})
 	}
