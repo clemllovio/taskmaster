@@ -2,8 +2,14 @@ package manager
 
 import (
 	"errors"
-	"strings"
+	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+
 	"taskmaster/config"
 )
 
@@ -12,6 +18,8 @@ var (
 	errTrailingBackslash = errors.New("trailing backslash")
 	errUnclosedQuote     = errors.New("unclosed quote")
 )
+
+var umaskMutex sync.Mutex
 
 type quoteState int
 
@@ -64,7 +72,7 @@ func splitCmd(cmd string) (string, []string, error) {
 
 		case stateSingle:
 			if r == '\'' {
-				state = stateNormal
+				state = stateNormal // package main
 			} else {
 				currentWord.WriteRune(r)
 			}
@@ -101,13 +109,16 @@ func buildCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 	}
 
 	cmd := exec.Command(prog, args...)
-	
+
 	if cfg.WorkingDir != "" {
 		cmd.Dir = cfg.WorkingDir
 	}
 
 	if len(cfg.Env) > 0 {
-		cmd.Env = append(os.Environ(), cfg.Env...)
+		cmd.Env = os.Environ()
+		for k, v := range cfg.Env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
 	}
 
 	return cmd, nil
@@ -121,12 +132,20 @@ func openLogFile(path string) (*os.File, error) {
 }
 
 func closeLogFile(file *os.File) {
-	var err error
+	// var err error
 
 	if file != nil {
 		file.Close()
 		// log the error
 	}
+}
+
+func parseUmask(umaskStr string) (int, error) {
+	umask, err := strconv.ParseInt(umaskStr, 8, 32)
+	if err != nil || umask > 0o777 {
+		return 0, fmt.Errorf("invalid umask value: %v", err)
+	}
+	return int(umask), nil
 }
 
 func startCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
@@ -135,12 +154,23 @@ func startCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 		return nil, err
 	}
 
+	umaskMutex.Lock()
+	defer umaskMutex.Unlock()
+
+	if cfg.Umask >= 0 {
+		if cfg.Umask > 0o777 {
+			return nil, fmt.Errorf("invalid umask value: %04o", cfg.Umask)
+		}
+		oldUmask := syscall.Umask(cfg.Umask)
+		defer syscall.Umask(oldUmask)
+	}
+
 	stdout, err := openLogFile(cfg.StdoutLogfile)
 	if err != nil {
 		return nil, err
 	}
 	defer closeLogFile(stdout)
-	
+
 	stderr, err := openLogFile(cfg.StderrLogfile)
 	if err != nil {
 		return nil, err
@@ -161,7 +191,7 @@ func startCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func waitCmd(cmd *exec.Cmd) (int,error) {
+func waitCmd(cmd *exec.Cmd) (int, error) {
 	err := cmd.Wait()
 	if err == nil {
 		return 0, nil

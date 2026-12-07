@@ -1,14 +1,14 @@
 package main
 
-import (
-	"fmt"
-	"taskmaster/manager"
-)
+// import (
+// 	"fmt"
+// 	"taskmaster/manager"
+// )
 
-var cmd string = `a 'b' "c" \d`
+// var cmd string = `a 'b' "c" \d`
 
-func main() {
-    cmd, args, error:= manager.SplitCmd(cmd)
+// func main() {
+// 	cmd, args, error := manager.SplitCmd(cmd)
 
-	fmt.Println(cmd, args, error)
-}
+// 	fmt.Println(cmd, args, error)
+// }
