@@ -64,3 +64,19 @@ func (p *Process) Status() ProcessStatus {
 		Uptime: uptime,
 	}
 }
+
+func newProcesses(name string, cfg config.ProgramConfig) []*Process {
+	numprocs := max(cfg.NumProcs, 1)
+
+	processes  := make([]*Process, 0, numprocs)
+	for i := 0; i < numprocs; i++ {
+		processes = append(processes, &Process{
+			Name:	processName(name, i, cfg.NumProcs),
+			Index:	i,
+			Cfg:	cfg,
+			state:  Stopped,
+		})
+	}
+
+	return processes
+}

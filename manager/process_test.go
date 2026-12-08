@@ -953,3 +953,37 @@ func TestWatchCmd_StaleWatcherIgnored(t *testing.T) {
 		t.Errorf("exitCode = %d, attendu 0 (inchangé)", got)
 	}
 }
+
+// ============================ newProcesses ============================
+func TestNewProcesses(t *testing.T) {
+    tests := []struct {
+        numprocs  int
+        wantNames []string
+    }{
+        {0, []string{"web"}},
+        {1, []string{"web"}},
+        {3, []string{"web_0", "web_1", "web_2"}},
+    }
+    for _, tc := range tests {
+        cfg := cfgFor("true")
+        cfg.NumProcs = tc.numprocs
+
+        procs := newProcesses("web", cfg)
+        if len(procs) != len(tc.wantNames) {
+            t.Fatalf("numprocs=%d : %d process, attendu %d", tc.numprocs, len(procs), len(tc.wantNames))
+        }
+        seen := map[*Process]bool{}
+        for i, p := range procs {
+            if p.Name != tc.wantNames[i] || p.Index != i {
+                t.Errorf("process %d = %q (index %d), attendu %q", i, p.Name, p.Index, tc.wantNames[i])
+            }
+            if p.Status().State != Stopped {
+                t.Errorf("%s : état %s, attendu STOPPED", p.Name, p.Status().State)
+            }
+            if seen[p] {
+                t.Errorf("%s : pointeur en double", p.Name)
+            }
+            seen[p] = true
+        }
+    }
+}
