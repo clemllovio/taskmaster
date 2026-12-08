@@ -73,6 +73,22 @@ func getExitCode(p *Process) int {
 	return p.exitCode
 }
 
+func waitDone(t *testing.T, p *Process, timeout time.Duration) {
+	t.Helper()
+	p.mutex.Lock()
+	done := p.done
+	p.mutex.Unlock()
+
+	if done == nil {
+		t.Fatal("done est nil : Start() n'a pas réussi ?")
+	}
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		t.Fatalf("process non terminé après %v", timeout)
+	}
+}
+
 // ============================ splitCmd ============================
 
 func TestSplitCmd(t *testing.T) {
@@ -918,7 +934,13 @@ func TestWatchCmd_UpdatesState(t *testing.T) {
 	}
 	p := &Process{Name: "w_0", state: Running, cmd: cmd, pid: cmd.Process.Pid}
 
-	p.watchCmd(cmd)
+	done := make(chan struct{})
+	p.watchCmd(cmd, done)
+	select {
+	case <-done:
+	default:
+		t.Error("done aurait dû être fermé")
+	}
 
 	if s := p.Status(); s.State != Exited || s.PID != 0 {
 		t.Errorf("statut = %+v, attendu EXITED / PID 0", s)
@@ -943,7 +965,13 @@ func TestWatchCmd_StaleWatcherIgnored(t *testing.T) {
 	// p suit maintenant newCmd ; oldCmd est un ancien lancement.
 	p := &Process{Name: "w_0", state: Running, cmd: newCmd, pid: newCmd.Process.Pid}
 
-	p.watchCmd(oldCmd)
+	done := make(chan struct{})
+	p.watchCmd(oldCmd, done)
+	select {
+	case <-done:
+	default:
+		t.Error("done aurait dû être fermé")
+	}
 
 	s := p.Status()
 	if s.State != Running || s.PID != newCmd.Process.Pid {

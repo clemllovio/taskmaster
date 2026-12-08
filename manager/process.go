@@ -19,6 +19,7 @@ type Process struct {
 	pid     int
 	startTime time.Time
 	exitCode  int
+	done		 chan struct{}
 }
 
 func newProcesses(name string, cfg config.ProgramConfig) []*Process {
@@ -54,12 +55,13 @@ func (p *Process) Start() error {
 		return err
 	}
 
+	p.done = make(chan struct{})
 	p.cmd = cmd
 	p.pid = cmd.Process.Pid
 	p.startTime = time.Now()
 	p.state = Running
 
-	go p.watchCmd(cmd)
+	go p.watchCmd(cmd, p.done)
 
 	return nil
 }

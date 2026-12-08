@@ -109,7 +109,9 @@ func waitCmd(cmd *exec.Cmd) (int, error) {
 }
 
 
-func (p *Process) watchCmd(cmd *exec.Cmd) {
+func (p *Process) watchCmd(cmd *exec.Cmd, done chan struct{}) {
+	defer close(done)
+	
 	exitCode, err := waitCmd(cmd)
 	if err != nil {
 		// log the error
