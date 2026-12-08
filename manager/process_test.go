@@ -987,3 +987,47 @@ func TestNewProcesses(t *testing.T) {
         }
     }
 }
+
+// ============================ Program ============================
+func TestProgram_StartTwoProcesses(t *testing.T) {
+    cfg := cfgFor("sleep 1")
+    cfg.NumProcs = 2
+    cfg.Umask = -1
+
+    prog := newProgram("vogsphere", cfg)
+    if err := prog.Start(); err != nil {
+        t.Fatal(err)
+    }
+
+    st := prog.Status()
+    if len(st) != 2 {
+        t.Fatalf("%d statuts, attendu 2", len(st))
+    }
+    if st[0].Name != "vogsphere_0" || st[1].Name != "vogsphere_1" {
+        t.Errorf("noms = %q, %q", st[0].Name, st[1].Name)
+    }
+    if st[0].PID <= 0 || st[1].PID <= 0 || st[0].PID == st[1].PID {
+        t.Errorf("PID invalides ou identiques : %d, %d", st[0].PID, st[1].PID)
+    }
+
+    for _, proc := range prog.Processes {
+        waitForState(t, proc, Exited, 3*time.Second)
+    }
+}
+
+func TestProgram_StartCollectsAllErrors(t *testing.T) {
+    cfg := cfgFor("commande_qui_nexiste_pas")
+    cfg.NumProcs = 3
+    cfg.Umask = -1
+
+    prog := newProgram("bad", cfg)
+    err := prog.Start()
+    if err == nil {
+        t.Fatal("une erreur était attendue")
+    }
+    for _, name := range []string{"bad_0", "bad_1", "bad_2"} {
+        if !strings.Contains(err.Error(), name) {
+            t.Errorf("l'erreur ne mentionne pas %s : %v", name, err)
+        }
+    }
+}
