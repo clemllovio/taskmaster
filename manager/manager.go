@@ -2,6 +2,10 @@ package manager
 
 import (
 	"errors"
+	"fmt"
+	"sort"
+	"sync"
+
 	"taskmaster/config"
 )
 
@@ -19,3 +23,61 @@ type Manager interface {
 	Reload(configs []config.ProgramConfig) error
 	Shutdown() error
 }
+
+type manager struct {
+	mutex		sync.Mutex
+	programs	map[string]*Program
+}
+
+func New(cfgs []config.ProgramConfig) (*manager, error) {
+	manager := manager{programs: make(map[string]*Program, len(cfgs))}
+
+	for _, cfg := range cfgs {
+		if cfg.Name == "" {
+			return nil, errors.New("program without a name")
+		}
+		if _, exists := manager.programs[cfg.Name]; exists {
+			return nil, fmt.Errorf("duplicate program name: %q", cfg.Name)
+		}
+		manager.programs[cfg.Name] = newProgram(cfg.Name, cfg)
+	}
+
+	return &manager, nil
+}
+
+func (m *manager) Start(names []string) error {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+
+	var errs []error
+	for _, name := range names {
+		prog, ok := m.programs[name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("unknown program: %q", name))
+            continue
+		}
+		if err := prog.Start(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func (m *manager) Status() []ProcessStatus {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+
+	var all []ProcessStatus
+	for _, prog := range m.programs {
+		all = append(all, prog.Status()...)
+	}
+
+	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	return all
+}
+
+func (m *manager) Stop(names []string) error             { return errors.New("not implemented") }
+func (m *manager) Restart(names []string) error          { return errors.New("not implemented") }
+func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }
+func (m *manager) Shutdown() error                       { return errors.New("not implemented") }

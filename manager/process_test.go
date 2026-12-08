@@ -1031,3 +1031,20 @@ func TestProgram_StartCollectsAllErrors(t *testing.T) {
         }
     }
 }
+
+// ============================ Manager ============================
+func TestManager_ThreeProcesses(t *testing.T) {
+    a := cfgFor("sleep 1"); a.Name = "vogsphere"; a.NumProcs = 2; a.Umask = -1
+    b := cfgFor("sleep 1"); b.Name = "nginx"; b.Umask = -1
+
+    m, err := New([]config.ProgramConfig{a, b})
+    if err != nil {
+        t.Fatal(err)
+    }
+    if got := len(m.Status()); got != 3 {
+        t.Fatalf("%d process, attendu 3", got)
+    }
+    if err := m.Start([]string{"vogsphere", "nginx"}); err != nil {
+        t.Fatal(err)
+    }
+}
