@@ -25,24 +25,24 @@ type Manager interface {
 }
 
 type manager struct {
-	mutex		sync.Mutex
-	programs	map[string]*Program
+	mutex    sync.Mutex
+	programs map[string]*Program
 }
 
-func New(cfgs []config.ProgramConfig) (*manager, error) {
-	manager := manager{programs: make(map[string]*Program, len(cfgs))}
+func New(cfgs []config.ProgramConfig) (Manager, error) {
+	m := &manager{programs: make(map[string]*Program, len(cfgs))}
 
 	for _, cfg := range cfgs {
 		if cfg.Name == "" {
 			return nil, errors.New("program without a name")
 		}
-		if _, exists := manager.programs[cfg.Name]; exists {
+		if _, exists := m.programs[cfg.Name]; exists {
 			return nil, fmt.Errorf("duplicate program name: %q", cfg.Name)
 		}
-		manager.programs[cfg.Name] = newProgram(cfg.Name, cfg)
+		m.programs[cfg.Name] = newProgram(cfg.Name, cfg)
 	}
 
-	return &manager, nil
+	return m, nil
 }
 
 func (m *manager) Start(names []string) error {
@@ -54,7 +54,7 @@ func (m *manager) Start(names []string) error {
 		prog, ok := m.programs[name]
 		if !ok {
 			errs = append(errs, fmt.Errorf("unknown program: %q", name))
-            continue
+			continue
 		}
 		if err := prog.Start(); err != nil {
 			errs = append(errs, err)
@@ -77,7 +77,7 @@ func (m *manager) Status() []ProcessStatus {
 	return all
 }
 
-func (m *manager) Stop(names []string) error             { return errors.New("not implemented") }
-func (m *manager) Restart(names []string) error          { return errors.New("not implemented") }
+func (m *manager) Stop(names []string) error                { return errors.New("not implemented") }
+func (m *manager) Restart(names []string) error             { return errors.New("not implemented") }
 func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }
-func (m *manager) Shutdown() error                       { return errors.New("not implemented") }
+func (m *manager) Shutdown() error                          { return errors.New("not implemented") }

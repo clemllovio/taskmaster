@@ -9,29 +9,29 @@ import (
 )
 
 type Process struct {
-	Name   string
-	Index  int
-	Cfg    config.ProgramConfig
+	Name  string
+	Index int
+	Cfg   config.ProgramConfig
 
-	mutex   sync.Mutex
-	cmd     *exec.Cmd
-	state   State
-	pid     int
+	mutex     sync.Mutex
+	cmd       *exec.Cmd
+	state     State
+	pid       int
 	startTime time.Time
 	exitCode  int
-	done		 chan struct{}
+	done      chan struct{}
 }
 
 func newProcesses(name string, cfg config.ProgramConfig) []*Process {
 	numprocs := max(cfg.NumProcs, 1)
 
-	processes  := make([]*Process, 0, numprocs)
+	processes := make([]*Process, 0, numprocs)
 	for i := 0; i < numprocs; i++ {
 		processes = append(processes, &Process{
-			Name:	processName(name, i, cfg.NumProcs),
-			Index:	i,
-			Cfg:	cfg,
-			state:  Stopped,
+			Name:  processName(name, i, numprocs),
+			Index: i,
+			Cfg:   cfg,
+			state: Stopped,
 		})
 	}
 
