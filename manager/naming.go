@@ -4,7 +4,7 @@ import (
 	"fmt"
 )
 
-func processName(name string, index, numprocs int)	string {
+func processName(name string, index, numprocs int) string {
 	if numprocs <= 1 {
 		return name
 	}
@@ -12,4 +12,4 @@ func processName(name string, index, numprocs int)	string {
 	newname := fmt.Sprintf("%s_%d", name, index)
 
 	return newname
-} 
+}

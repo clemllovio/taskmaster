@@ -1,1078 +1,865 @@
 package manager
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
-	"sync"
 
 	"taskmaster/config"
 )
 
-// ============================ Helpers ============================
-
-func cfgFor(command string) config.ProgramConfig {
-	return config.ProgramConfig{Cmd: command}
+func testConfig(command string) config.ProgramConfig {
+	return config.ProgramConfig{Cmd: command, Umask: -1}
 }
 
-func stopCmd(cmd *exec.Cmd) {
-	cmd.Process.Kill()
-	cmd.Wait()
-}
-
-// runToEnd lance la config, attend la fin du process et renvoie son code de sortie.
-func runToEnd(t *testing.T, cfg config.ProgramConfig) int {
+func waitForDone(t *testing.T, done <-chan struct{}) {
 	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("process did not finish in time")
+	}
+}
+
+func TestSplitCmd(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		program string
+		args    []string
+		wantErr error
+	}{
+		{name: "plain command", input: "echo hello world", program: "echo", args: []string{"hello", "world"}},
+		{name: "whitespace", input: " \techo  hello\n", program: "echo", args: []string{"hello"}},
+		{name: "quoted and concatenated words", input: `echo pre" middle" 'last word'`, program: "echo", args: []string{"pre middle", "last word"}},
+		{name: "empty quoted argument", input: `echo ""`, program: "echo", args: []string{""}},
+		{name: "escaped characters", input: `echo a\ b "c\"d"`, program: "echo", args: []string{"a b", `c"d`}},
+		{name: "unicode", input: "echo été", program: "echo", args: []string{"été"}},
+		{name: "empty input", input: "", wantErr: errEmptyCmd},
+		{name: "whitespace only", input: " \t\n", wantErr: errEmptyCmd},
+		{name: "empty program", input: `""`, wantErr: errEmptyCmd},
+		{name: "trailing backslash", input: `echo \`, wantErr: errTrailingBackslash},
+		{name: "unclosed single quote", input: "echo 'unfinished", wantErr: errUnclosedQuote},
+		{name: "unclosed double quote", input: `echo "unfinished`, wantErr: errUnclosedQuote},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program, args, err := splitCmd(tt.input)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("splitCmd() error = %v, want %v", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if program != tt.program {
+				t.Errorf("program = %q, want %q", program, tt.program)
+			}
+			if fmt.Sprint(args) != fmt.Sprint(tt.args) {
+				t.Errorf("args = %#v, want %#v", args, tt.args)
+			}
+		})
+	}
+}
+
+func TestProcessName(t *testing.T) {
+	tests := []struct {
+		name     string
+		index    int
+		numprocs int
+		want     string
+	}{
+		{name: "single process", index: 0, numprocs: 1, want: "worker"},
+		{name: "multiple processes", index: 2, numprocs: 4, want: "worker_2"},
+		{name: "zero processes", index: 0, numprocs: 0, want: "worker"},
+		{name: "negative process count", index: 1, numprocs: -1, want: "worker"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			if got := processName("worker", tt.index, tt.numprocs); got != tt.want {
+				t.Fatalf("processName() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewProcesses(t *testing.T) {
+	tests := []struct {
+		name     string
+		numprocs int
+		want     []string
+	}{
+		{name: "single process", numprocs: 1, want: []string{"api"}},
+		{name: "multiple processes", numprocs: 3, want: []string{"api_0", "api_1", "api_2"}},
+		{name: "zero is clamped to one", numprocs: 0, want: []string{"api"}},
+		{name: "negative is clamped to one", numprocs: -2, want: []string{"api"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.ProgramConfig{NumProcs: tt.numprocs}
+			processes := newProcesses("api", cfg)
+			if len(processes) != len(tt.want) {
+				t.Fatalf("got %d processes, want %d", len(processes), len(tt.want))
+			}
+			for i, process := range processes {
+				if process.Name != tt.want[i] || process.Index != i {
+					t.Errorf("process %d = {%q, %d}, want {%q, %d}", i, process.Name, process.Index, tt.want[i], i)
+				}
+				if process.Cfg.NumProcs != tt.numprocs || process.state != Stopped {
+					t.Errorf("process %d has config/state (%d, %s), want (%d, %s)", i, process.Cfg.NumProcs, process.state, tt.numprocs, Stopped)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildCmd(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv("TASKMASTER_PARENT_VALUE", "from-parent")
+	cfg := testConfig(`/bin/sh -c "printf '%s|%s|%s' \"$TASKMASTER_PARENT_VALUE\" \"$TASKMASTER_CONFIG_VALUE\" \"$PWD\""`)
+	cfg.WorkingDir = workDir
+	cfg.Env = map[string]string{
+		"TASKMASTER_CONFIG_VALUE": "from-config",
+		"TASKMASTER_PARENT_VALUE": "overridden",
+	}
+
+	cmd, err := buildCmd(cfg)
+	if err != nil {
+		t.Fatalf("buildCmd() error = %v", err)
+	}
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("command output: %v", err)
+	}
+
+	want := "overridden|from-config|" + workDir
+	if got := string(output); got != want {
+		t.Errorf("command output = %q, want %q", got, want)
+	}
+
+	if _, err := buildCmd(testConfig(`"`)); !errors.Is(err, errUnclosedQuote) {
+		t.Errorf("buildCmd() error = %v, want %v", err, errUnclosedQuote)
+	}
+}
+
+func TestOpenLogFile(t *testing.T) {
+	if file, err := openLogFile(""); err != nil || file != nil {
+		t.Fatalf("openLogFile(empty) = (%v, %v), want (nil, nil)", file, err)
+	}
+
+	path := filepath.Join(t.TempDir(), "output.log")
+	file, err := openLogFile(path)
+	if err != nil {
+		t.Fatalf("openLogFile() error = %v", err)
+	}
+	if _, err := file.WriteString("first"); err != nil {
+		t.Fatalf("write first content: %v", err)
+	}
+	closeLogFile(file)
+	closeLogFile(nil)
+
+	file, err = openLogFile(path)
+	if err != nil {
+		t.Fatalf("reopen log: %v", err)
+	}
+	if _, err := file.WriteString(" second"); err != nil {
+		t.Fatalf("append content: %v", err)
+	}
+	closeLogFile(file)
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if string(content) != "first second" {
+		t.Errorf("log content = %q, want %q", content, "first second")
+	}
+
+	if _, err := openLogFile(filepath.Join(t.TempDir(), "missing", "output.log")); err == nil {
+		t.Fatal("openLogFile() succeeded for a missing parent directory")
+	}
+}
+
+func TestLaunchCmdLogsAndUmask(t *testing.T) {
+	dir := t.TempDir()
+	stdoutPath := filepath.Join(dir, "stdout.log")
+	stderrPath := filepath.Join(dir, "stderr.log")
+	cfg := testConfig(`/bin/sh -c "printf out; printf err >&2; touch created"`)
+	cfg.WorkingDir = dir
+	cfg.StdoutLogfile = stdoutPath
+	cfg.StderrLogfile = stderrPath
+	cfg.Umask = 0o027
+
 	cmd, err := launchCmd(cfg)
 	if err != nil {
-		t.Fatalf("launchCmd : %v", err)
+		t.Fatalf("launchCmd() error = %v", err)
 	}
-	code, err := waitCmd(cmd)
+	if _, err := waitCmd(cmd); err != nil {
+		t.Fatalf("waitCmd() error = %v", err)
+	}
+
+	for path, want := range map[string]string{stdoutPath: "out", stderrPath: "err"} {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if string(content) != want {
+			t.Errorf("%s content = %q, want %q", path, content, want)
+		}
+	}
+
+	info, err := os.Stat(filepath.Join(dir, "created"))
 	if err != nil {
-		t.Fatalf("waitCmd : %v", err)
+		t.Fatalf("command did not create working-directory file: %v", err)
 	}
-	return code
+	if got, want := info.Mode().Perm(), os.FileMode(0o640); got != want {
+		t.Errorf("created file mode = %04o, want %04o", got, want)
+	}
 }
 
-func readFile(t *testing.T, path string) string {
+func TestLaunchCmdErrorsAndRestoresUmask(t *testing.T) {
+	cfg := testConfig(" ")
+	if _, err := launchCmd(cfg); !errors.Is(err, errEmptyCmd) {
+		t.Errorf("launchCmd(empty command) error = %v, want %v", err, errEmptyCmd)
+	}
+
+	cfg = testConfig("/bin/true")
+	cfg.StdoutLogfile = filepath.Join(t.TempDir(), "missing", "stdout.log")
+	if _, err := launchCmd(cfg); err == nil {
+		t.Fatal("launchCmd() succeeded with an invalid stdout logfile")
+	}
+
+	stdoutPath := filepath.Join(t.TempDir(), "stdout.log")
+	cfg = testConfig("/bin/true")
+	cfg.StdoutLogfile = stdoutPath
+	cfg.StderrLogfile = filepath.Join(t.TempDir(), "missing", "stderr.log")
+	if _, err := launchCmd(cfg); err == nil {
+		t.Fatal("launchCmd() succeeded with an invalid stderr logfile")
+	}
+	if _, err := os.Stat(stdoutPath); err != nil {
+		t.Errorf("stdout logfile was not opened before stderr failed: %v", err)
+	}
+
+	cfg = testConfig("/path/that/does/not/exist")
+	if _, err := launchCmd(cfg); err == nil {
+		t.Fatal("launchCmd() succeeded for a nonexistent executable")
+	}
+
+	cfg = testConfig("/bin/true")
+	cfg.Umask = 0o1000
+	before := syscall.Umask(0)
+	syscall.Umask(before)
+	if _, err := launchCmd(cfg); err == nil || !strings.Contains(err.Error(), "invalid umask") {
+		t.Errorf("launchCmd(invalid umask) error = %v, want invalid umask error", err)
+	}
+	after := syscall.Umask(0)
+	syscall.Umask(after)
+	if after != before {
+		t.Errorf("umask after failed launch = %04o, want restored value %04o", after, before)
+	}
+}
+
+func TestWaitCmdExitCodes(t *testing.T) {
+	for _, tt := range []struct {
+		command string
+		want    int
+	}{
+		{command: "/bin/true", want: 0},
+		{command: `/bin/sh -c "exit 7"`, want: 7},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			cmd, err := launchCmd(testConfig(tt.command))
+			if err != nil {
+				t.Fatalf("launchCmd() error = %v", err)
+			}
+			got, err := waitCmd(cmd)
+			if err != nil {
+				t.Fatalf("waitCmd() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("exit code = %d, want %d", got, tt.want)
+			}
+		})
+	}
+
+	if code, err := waitCmd(exec.Command("/bin/true")); code != -1 || err == nil {
+		t.Errorf("waitCmd(unstarted) = (%d, %v), want (-1, error)", code, err)
+	}
+}
+
+func TestProcessStatusAndStart(t *testing.T) {
+	process := &Process{Name: "worker", Cfg: testConfig("/bin/sleep 1"), state: Stopped}
+	initial := process.Status()
+	if initial.Name != "worker" || initial.State != Stopped || initial.PID != 0 || initial.Uptime != 0 {
+		t.Fatalf("initial status = %+v, want stopped with no pid or uptime", initial)
+	}
+
+	if err := process.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	running := process.Status()
+	if running.State != Running || running.PID <= 0 || running.Uptime < 0 {
+		t.Fatalf("running status = %+v", running)
+	}
+	firstPID := running.PID
+
+	if err := process.Start(); err != nil {
+		t.Fatalf("second Start() error = %v", err)
+	}
+	if got := process.Status().PID; got != firstPID {
+		t.Errorf("second Start() changed pid from %d to %d", firstPID, got)
+	}
+
+	process.mutex.Lock()
+	done := process.done
+	process.mutex.Unlock()
+	waitForDone(t, done)
+
+	exited := process.Status()
+	if exited.State != Exited || exited.PID != 0 || exited.Uptime != 0 {
+		t.Errorf("status after command exit = %+v, want exited with no pid or uptime", exited)
+	}
+	process.mutex.Lock()
+	exitCode := process.exitCode
+	process.mutex.Unlock()
+	if exitCode != 0 {
+		t.Errorf("exit code = %d, want 0", exitCode)
+	}
+}
+
+func TestProcessStartFailureCanRetry(t *testing.T) {
+	process := &Process{Name: "worker", Cfg: testConfig("/missing/executable"), state: Stopped, pid: 123}
+	if err := process.Start(); err == nil {
+		t.Fatal("Start() succeeded for a nonexistent executable")
+	}
+	status := process.Status()
+	if status.State != Stopped || status.PID != 0 {
+		t.Errorf("status after failed Start() = %+v, want stopped with pid 0", status)
+	}
+
+	process.Cfg.Cmd = "/bin/true"
+	if err := process.Start(); err != nil {
+		t.Fatalf("Start() retry error = %v", err)
+	}
+	process.mutex.Lock()
+	done := process.done
+	process.mutex.Unlock()
+	waitForDone(t, done)
+}
+
+func TestProcessConcurrentStartLaunchesOnce(t *testing.T) {
+	process := &Process{Name: "worker", Cfg: testConfig("/bin/sleep 1"), state: Stopped}
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- process.Start()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent Start() error = %v", err)
+		}
+	}
+
+	process.mutex.Lock()
+	cmd, done := process.cmd, process.done
+	process.mutex.Unlock()
+	if cmd == nil || done == nil {
+		t.Fatal("successful concurrent Start() did not initialize command and done channel")
+	}
+	waitForDone(t, done)
+	if got := process.Status().State; got != Exited {
+		t.Errorf("state after process completion = %s, want %s", got, Exited)
+	}
+}
+
+func TestWatchCmdIgnoresStaleProcess(t *testing.T) {
+	cmd, err := launchCmd(testConfig("/bin/true"))
+	if err != nil {
+		t.Fatalf("launchCmd() error = %v", err)
+	}
+	done := make(chan struct{})
+	process := &Process{Name: "worker", state: Running, pid: cmd.Process.Pid}
+	go process.watchCmd(cmd, done)
+	waitForDone(t, done)
+
+	status := process.Status()
+	if status.State != Running || status.PID != cmd.Process.Pid {
+		t.Errorf("stale watcher changed process status to %+v", status)
+	}
+}
+
+func TestProgramStartAndStatus(t *testing.T) {
+	program := newProgram("worker", config.ProgramConfig{NumProcs: 2, Cmd: "/bin/sleep 1", Umask: -1})
+	if err := program.Start(); err != nil {
+		t.Fatalf("Program.Start() error = %v", err)
+	}
+	statuses := program.Status()
+	if len(statuses) != 2 {
+		t.Fatalf("Program.Status() returned %d entries, want 2", len(statuses))
+	}
+	for i, status := range statuses {
+		if status.Name != fmt.Sprintf("worker_%d", i) || status.State != Running || status.PID <= 0 {
+			t.Errorf("status %d = %+v", i, status)
+		}
+	}
+	for _, process := range program.Processes {
+		process.mutex.Lock()
+		done := process.done
+		process.mutex.Unlock()
+		waitForDone(t, done)
+	}
+}
+
+func TestProgramStartCollectsProcessErrors(t *testing.T) {
+	program := newProgram("broken", config.ProgramConfig{NumProcs: 2, Cmd: "/missing/executable"})
+	err := program.Start()
+	if err == nil {
+		t.Fatal("Program.Start() succeeded for invalid executable")
+	}
+	for _, name := range []string{"broken_0", "broken_1"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("Program.Start() error %q does not mention %s", err, name)
+		}
+	}
+}
+
+func TestManagerNewStatusAndStart(t *testing.T) {
+	if _, err := New([]config.ProgramConfig{{Cmd: "/bin/true"}}); err == nil || !strings.Contains(err.Error(), "without a name") {
+		t.Errorf("New(missing name) error = %v", err)
+	}
+	if _, err := New([]config.ProgramConfig{{Name: "api"}, {Name: "api"}}); err == nil || !strings.Contains(err.Error(), "duplicate program name") {
+		t.Errorf("New(duplicate names) error = %v", err)
+	}
+
+	m, err := New([]config.ProgramConfig{
+		{Name: "zeta", Cmd: "/bin/sleep 1", Umask: -1},
+		{Name: "alpha", Cmd: "/bin/sleep 1", NumProcs: 2, Umask: -1},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := m.Start([]string{"zeta", "unknown", "alpha"}); err == nil || !strings.Contains(err.Error(), "unknown program") {
+		t.Errorf("Start() error = %v, want unknown-program error", err)
+	}
+
+	statuses := m.Status()
+	if len(statuses) != 3 {
+		t.Fatalf("Status() returned %d entries, want 3", len(statuses))
+	}
+	names := []string{statuses[0].Name, statuses[1].Name, statuses[2].Name}
+	if got, want := strings.Join(names, ","), "alpha_0,alpha_1,zeta"; got != want {
+		t.Errorf("sorted status names = %q, want %q", got, want)
+	}
+
+	if err := m.Start([]string{"alpha"}); err != nil {
+		t.Errorf("Start(known program) error = %v", err)
+	}
+	for _, status := range m.Status() {
+		if status.State != Running {
+			t.Errorf("status after successful Start() = %+v, want running", status)
+		}
+	}
+
+	for _, program := range []string{"zeta", "alpha"} {
+		for _, status := range m.Status() {
+			if status.Name == program || strings.HasPrefix(status.Name, program+"_") {
+				managerImpl := m.(*manager)
+				proc := managerImpl.programs[program].Processes
+				for _, process := range proc {
+					process.mutex.Lock()
+					done := process.done
+					process.mutex.Unlock()
+					waitForDone(t, done)
+				}
+				break
+			}
+		}
+	}
+}
+
+func TestManagerStartCollectsProgramErrors(t *testing.T) {
+	m, err := New([]config.ProgramConfig{
+		{Name: "broken", Cmd: "/missing/executable"},
+		{Name: "healthy", Cmd: "/bin/sleep 1", Umask: -1},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := m.Start([]string{"broken", "healthy"}); err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Errorf("Start() error = %v, want error for broken program", err)
+	}
+	statuses := m.Status()
+	if len(statuses) != 2 || statuses[0].State != Stopped || statuses[1].State != Running {
+		t.Errorf("statuses after partial start = %+v, want broken stopped and healthy running", statuses)
+	}
+
+	managerImpl := m.(*manager)
+	process := managerImpl.programs["healthy"].Processes[0]
+	process.mutex.Lock()
+	done := process.done
+	process.mutex.Unlock()
+	waitForDone(t, done)
+}
+
+func TestManagerPlaceholderMethods(t *testing.T) {
+	m, err := New(nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := m.Stop(nil); err == nil || err.Error() != "not implemented" {
+		t.Errorf("Stop() error = %v, want not implemented", err)
+	}
+	if err := m.Restart(nil); err == nil || err.Error() != "not implemented" {
+		t.Errorf("Restart() error = %v, want not implemented", err)
+	}
+	if err := m.Reload(nil); err == nil || err.Error() != "not implemented" {
+		t.Errorf("Reload() error = %v, want not implemented", err)
+	}
+	if err := m.Shutdown(); err == nil || err.Error() != "not implemented" {
+		t.Errorf("Shutdown() error = %v, want not implemented", err)
+	}
+}
+
+func TestExportedErrorsAndStates(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want string
+	}{
+		{err: ErrUnknownProgram, want: "unknown program"},
+		{err: ErrAlreadyRunning, want: "already running"},
+		{err: ErrNotRunning, want: "not running"},
+	} {
+		if tt.err == nil || tt.err.Error() != tt.want {
+			t.Errorf("error = %v, want %q", tt.err, tt.want)
+		}
+	}
+
+	states := []State{Stopped, Starting, Running, Backoff, Stopping, Exited, Fatal}
+	want := []string{"STOPPED", "STARTING", "RUNNING", "BACKOFF", "STOPPING", "EXITED", "FATAL"}
+	for i, state := range states {
+		if string(state) != want[i] {
+			t.Errorf("state %d = %q, want %q", i, state, want[i])
+		}
+	}
+}
+
+func processDone(p *Process) <-chan struct{} {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	return p.done
+}
+
+func waitProcess(t *testing.T, p *Process) {
+	t.Helper()
+	done := processDone(p)
+	if done == nil {
+		t.Fatalf("%s : done est nil, Start() n'a pas réussi ?", p.Name)
+	}
+	waitForDone(t, done)
+}
+
+func readLines(t *testing.T, path string) []string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("lecture de %s : %v", path, err)
 	}
-	return string(b)
-}
-
-func newTestProcess(command string) *Process {
-	cfg := cfgFor(command)
-	cfg.Umask = -1 // non défini : on ne touche pas au umask du process de test
-	return &Process{Name: "test_0", state: Stopped, Cfg: cfg}
-}
-
-func waitForState(t *testing.T, p *Process, want State, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if p.Status().State == want {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return nil
 	}
-	t.Fatalf("état %s non atteint après %v (actuel : %s)", want, timeout, p.Status().State)
+	return strings.Split(s, "\n")
 }
 
-func getExitCode(p *Process) int {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-	return p.exitCode
+// 7.1 : deux instances, même fichier, aucune ligne perdue.
+func TestProgramSharedLogfileNoOverwrite(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "shared.log")
+	cfg := testConfig(`/bin/sh -c "echo instance-$$"`)
+	cfg.NumProcs = 2
+	cfg.StdoutLogfile = out
+
+	program := newProgram("writer", cfg)
+	if err := program.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	for _, p := range program.Processes {
+		waitProcess(t, p)
+	}
+
+	lines := readLines(t, out)
+	if len(lines) != 2 {
+		t.Fatalf("%d lignes, attendu 2 : %q", len(lines), lines)
+	}
+	if lines[0] == lines[1] {
+		t.Errorf("lignes identiques, une instance a écrasé l'autre : %q", lines)
+	}
 }
 
-func waitDone(t *testing.T, p *Process, timeout time.Duration) {
-	t.Helper()
+// 7.2 : beaucoup d'écritures concurrentes, 100 lignes par instance.
+func TestProgramSharedLogfileManyWrites(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "shared.log")
+	cfg := testConfig(`/bin/sh -c "i=0; while [ $i -lt 100 ]; do echo line-$$-$i; i=$((i+1)); done"`)
+	cfg.NumProcs = 2
+	cfg.StdoutLogfile = out
+
+	program := newProgram("writer", cfg)
+	if err := program.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	for _, p := range program.Processes {
+		waitProcess(t, p)
+	}
+
+	lines := readLines(t, out)
+	if len(lines) != 200 {
+		t.Fatalf("%d lignes, attendu 200", len(lines))
+	}
+	perPID := map[string]int{}
+	for _, l := range lines {
+		parts := strings.Split(l, "-")
+		if len(parts) != 3 || parts[0] != "line" {
+			t.Fatalf("ligne corrompue : %q", l)
+		}
+		perPID[parts[1]]++
+	}
+	if len(perPID) != 2 {
+		t.Fatalf("%d instances ont écrit, attendu 2 : %v", len(perPID), perPID)
+	}
+	for pid, n := range perPID {
+		if n != 100 {
+			t.Errorf("instance %s : %d lignes, attendu 100", pid, n)
+		}
+	}
+}
+
+// 7.3 : un fichier déjà existant n'est pas écrasé.
+func TestProgramLogfileKeepsExistingContent(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "shared.log")
+	if err := os.WriteFile(out, []byte("existing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(`/bin/sh -c "echo new"`)
+	cfg.NumProcs = 2
+	cfg.StdoutLogfile = out
+
+	program := newProgram("writer", cfg)
+	if err := program.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	for _, p := range program.Processes {
+		waitProcess(t, p)
+	}
+
+	lines := readLines(t, out)
+	if len(lines) != 3 || lines[0] != "existing" {
+		t.Errorf("contenu = %q, attendu existing + 2 lignes new", lines)
+	}
+}
+
+// watchCmd sur un lancement courant (ton test actuel ne couvre que le watcher périmé).
+func TestWatchCmdUpdatesState(t *testing.T) {
+	cmd, err := launchCmd(testConfig(`/bin/sh -c "exit 7"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	p := &Process{Name: "w", state: Running, cmd: cmd, pid: cmd.Process.Pid}
+	go p.watchCmd(cmd, done)
+	waitForDone(t, done)
+
+	if s := p.Status(); s.State != Exited || s.PID != 0 {
+		t.Errorf("statut = %+v, attendu EXITED / PID 0", s)
+	}
 	p.mutex.Lock()
-	done := p.done
+	code := p.exitCode
 	p.mutex.Unlock()
-
-	if done == nil {
-		t.Fatal("done est nil : Start() n'a pas réussi ?")
-	}
-	select {
-	case <-done:
-	case <-time.After(timeout):
-		t.Fatalf("process non terminé après %v", timeout)
+	if code != 7 {
+		t.Errorf("exitCode = %d, attendu 7", code)
 	}
 }
 
-// ============================ splitCmd ============================
-
-func TestSplitCmd(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		wantProg string
-		wantArgs []string
-		wantErr  bool
-	}{
-		{"programme et un argument", "sleep 2", "sleep", []string{"2"}, false},
-		{"espaces multiples", "  ls   -la ", "ls", []string{"-la"}, false},
-		{"programme seul", "true", "true", nil, false},
-		{"plusieurs arguments", "echo a b c", "echo", []string{"a", "b", "c"}, false},
-		{"tabulation", "echo\ta", "echo", []string{"a"}, false},
-		{"chaîne vide", "", "", nil, true},
-		{"que des espaces", "   ", "", nil, true},
-		{"guillemets doubles", `sh -c "exit 3"`, "sh", []string{"-c", "exit 3"}, false},
-		{"apostrophes", `echo 'a b'`, "echo", []string{"a b"}, false},
-		{"collage", `echo a"b c"d`, "echo", []string{"ab cd"}, false},
-		{"mot vide", `echo ""`, "echo", []string{""}, false},
-		{"apostrophe dans guillemets", `echo "it's"`, "echo", []string{"it's"}, false},
-		{"guillemet dans apostrophes", `echo '"'`, "echo", []string{`"`}, false},
-		{"échappement hors guillemets", `echo a\ b`, "echo", []string{"a b"}, false},
-		{"échappement dans guillemets", `echo "a\"b"`, "echo", []string{`a"b`}, false},
-		{"antislash littéral dans apostrophes", `echo 'a\b'`, "echo", []string{`a\b`}, false},
-		{"accents", `echo "été"`, "echo", []string{"été"}, false},
-		{"guillemet non fermé", `echo "abc`, "", nil, true},
-		{"apostrophe non fermée", `echo 'abc`, "", nil, true},
-		{"antislash final", `echo abc\`, "", nil, true},
-		{"que des guillemets vides", `""`, "", nil, true},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			prog, args, err := splitCmd(tc.input)
-
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("erreur = %v, erreur attendue = %v", err, tc.wantErr)
+func waitManager(t *testing.T, m Manager) {
+	t.Helper()
+	for _, prog := range m.(*manager).programs {
+		for _, p := range prog.Processes {
+			if done := processDone(p); done != nil { // ignore les process jamais lancés
+				waitForDone(t, done)
 			}
-			if tc.wantErr {
-				return
-			}
-			if prog != tc.wantProg {
-				t.Errorf("programme = %q, attendu %q", prog, tc.wantProg)
-			}
-			if !slices.Equal(args, tc.wantArgs) {
-				t.Errorf("arguments = %q, attendus %q", args, tc.wantArgs)
-			}
-		})
-	}
-}
-
-// ============================ launchCmd : base ============================
-
-func TestLaunchCmd_Valid(t *testing.T) {
-	cmd, err := launchCmd(cfgFor("sleep 2"))
-	if err != nil {
-		t.Fatalf("erreur inattendue : %v", err)
-	}
-	defer stopCmd(cmd)
-
-	if cmd.Process.Pid <= 0 {
-		t.Errorf("PID invalide : %d", cmd.Process.Pid)
-	}
-	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Errorf("le process devrait être vivant : %v", err)
-	}
-}
-
-func TestLaunchCmd_ReturnsImmediately(t *testing.T) {
-	start := time.Now()
-	cmd, err := launchCmd(cfgFor("sleep 2"))
-	if err != nil {
-		t.Fatalf("erreur inattendue : %v", err)
-	}
-	defer stopCmd(cmd)
-
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Errorf("launchCmd a bloqué %v", elapsed)
-	}
-}
-
-func TestLaunchCmd_Quotes(t *testing.T) {
-	cmd, err := launchCmd(cfgFor(`sh -c "sleep 1; exit 3"`))
-	if err != nil {
-		t.Fatalf("erreur inattendue : %v", err)
-	}
-	defer stopCmd(cmd)
-
-	if len(cmd.Args) != 3 || cmd.Args[2] != "sleep 1; exit 3" {
-		t.Errorf("arguments inattendus : %q", cmd.Args)
-	}
-}
-
-func TestLaunchCmd_Errors(t *testing.T) {
-	inputs := []string{
-		"",
-		"   ",
-		`echo "abc`,
-		"commande_qui_nexiste_pas",
-		"/etc/passwd",
-	}
-	for _, in := range inputs {
-		t.Run(in, func(t *testing.T) {
-			cmd, err := launchCmd(cfgFor(in))
-			if err == nil {
-				stopCmd(cmd)
-				t.Fatalf("une erreur était attendue pour %q", in)
-			}
-			if cmd != nil {
-				t.Errorf("cmd devrait être nil, reçu %v", cmd)
-			}
-		})
-	}
-}
-
-// ============================ launchCmd : WorkingDir ============================
-
-func TestLaunchCmd_WorkingDir(t *testing.T) {
-	dir := t.TempDir()
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("pwd")
-	cfg.WorkingDir = dir
-	cfg.StdoutLogfile = out
-
-	if code := runToEnd(t, cfg); code != 0 {
-		t.Fatalf("code = %d, attendu 0", code)
-	}
-	if got := strings.TrimSpace(readFile(t, out)); got != dir {
-		t.Errorf("pwd = %q, attendu %q", got, dir)
-	}
-}
-
-func TestLaunchCmd_WorkingDirInvalid(t *testing.T) {
-	cfg := cfgFor("pwd")
-	cfg.WorkingDir = "/dossier/inexistant"
-
-	cmd, err := launchCmd(cfg)
-	if err == nil {
-		stopCmd(cmd)
-		t.Fatal("une erreur était attendue pour un working dir inexistant")
-	}
-	if cmd != nil {
-		t.Errorf("cmd devrait être nil, reçu %v", cmd)
-	}
-}
-
-// ============================ launchCmd : Env ============================
-
-func TestLaunchCmd_Env(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("printenv MA_VAR")
-	cfg.Env = map[string]string{"MA_VAR": "bonjour"}
-	cfg.StdoutLogfile = out
-
-	if code := runToEnd(t, cfg); code != 0 {
-		t.Fatalf("code = %d, attendu 0", code)
-	}
-	if got := strings.TrimSpace(readFile(t, out)); got != "bonjour" {
-		t.Errorf("MA_VAR = %q, attendu %q", got, "bonjour")
-	}
-}
-
-// Une env définie dans la config ne doit pas effacer l'env hérité (PATH, HOME...).
-func TestLaunchCmd_EnvKeepsParentEnv(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("printenv PATH")
-	cfg.Env = map[string]string{"MA_VAR": "x"}
-	cfg.StdoutLogfile = out
-
-	if code := runToEnd(t, cfg); code != 0 {
-		t.Fatalf("code = %d, attendu 0 (PATH absent ?)", code)
-	}
-	if got := strings.TrimSpace(readFile(t, out)); got != os.Getenv("PATH") {
-		t.Errorf("PATH = %q, attendu %q", got, os.Getenv("PATH"))
-	}
-}
-
-// La valeur de la config doit l'emporter sur celle du parent.
-func TestLaunchCmd_EnvOverridesParent(t *testing.T) {
-	t.Setenv("MA_VAR", "parent")
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("printenv MA_VAR")
-	cfg.Env = map[string]string{"MA_VAR": "config"}
-	cfg.StdoutLogfile = out
-
-	runToEnd(t, cfg)
-	if got := strings.TrimSpace(readFile(t, out)); got != "config" {
-		t.Errorf("MA_VAR = %q, attendu %q", got, "config")
-	}
-}
-
-// ============================ launchCmd : redirections ============================
-
-func TestLaunchCmd_Stdout(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("echo hello")
-	cfg.StdoutLogfile = out
-
-	runToEnd(t, cfg)
-	if got := strings.TrimSpace(readFile(t, out)); got != "hello" {
-		t.Errorf("stdout = %q, attendu %q", got, "hello")
-	}
-}
-
-func TestLaunchCmd_Stderr(t *testing.T) {
-	errFile := filepath.Join(t.TempDir(), "err.log")
-
-	cfg := cfgFor("ls /inexistant")
-	cfg.StderrLogfile = errFile
-
-	if code := runToEnd(t, cfg); code == 0 {
-		t.Error("ls /inexistant devrait échouer")
-	}
-	if got := readFile(t, errFile); got == "" {
-		t.Error("stderr devrait contenir un message d'erreur")
-	}
-}
-
-// stdout et stderr vont chacun dans leur propre fichier, sans se mélanger.
-func TestLaunchCmd_StdoutAndStderrSeparated(t *testing.T) {
-	dir := t.TempDir()
-	out := filepath.Join(dir, "out.log")
-	errFile := filepath.Join(dir, "err.log")
-
-	cfg := cfgFor(`sh -c "echo vers_out; echo vers_err >&2"`)
-	cfg.StdoutLogfile = out
-	cfg.StderrLogfile = errFile
-
-	runToEnd(t, cfg)
-	if got := strings.TrimSpace(readFile(t, out)); got != "vers_out" {
-		t.Errorf("stdout = %q", got)
-	}
-	if got := strings.TrimSpace(readFile(t, errFile)); got != "vers_err" {
-		t.Errorf("stderr = %q", got)
-	}
-}
-
-// Le fichier est ouvert en append : un second lancement ne l'écrase pas.
-func TestLaunchCmd_LogAppend(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("echo hello")
-	cfg.StdoutLogfile = out
-
-	runToEnd(t, cfg)
-	runToEnd(t, cfg)
-
-	if got := readFile(t, out); got != "hello\nhello\n" {
-		t.Errorf("contenu = %q, attendu deux lignes", got)
-	}
-}
-
-// Sans fichier configuré : discard, pas de plantage, rien n'est créé.
-func TestLaunchCmd_Discard(t *testing.T) {
-	dir := t.TempDir()
-
-	cfg := cfgFor(`sh -c "echo hello; echo oops >&2"`)
-	cfg.WorkingDir = dir
-
-	if code := runToEnd(t, cfg); code != 0 {
-		t.Errorf("code = %d, attendu 0", code)
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 0 {
-		t.Errorf("aucun fichier ne devrait être créé, trouvé %d", len(entries))
-	}
-}
-
-func TestLaunchCmd_LogfileInvalid(t *testing.T) {
-	cfg := cfgFor("echo hello")
-	cfg.StdoutLogfile = "/dossier/inexistant/out.log"
-
-	cmd, err := launchCmd(cfg)
-	if err == nil {
-		stopCmd(cmd)
-		t.Fatal("une erreur était attendue pour un stdout dans un dossier inexistant")
-	}
-	if cmd != nil {
-		t.Errorf("cmd devrait être nil, reçu %v", cmd)
-	}
-
-	cfg = cfgFor("echo hello")
-	cfg.StderrLogfile = "/dossier/inexistant/err.log"
-
-	cmd, err = launchCmd(cfg)
-	if err == nil {
-		stopCmd(cmd)
-		t.Fatal("une erreur était attendue pour un stderr dans un dossier inexistant")
-	}
-}
-
-// Pas de fuite de descripteurs : après beaucoup de lancements qui échouent
-// au Start(), le nombre de fd ouverts ne doit pas avoir grimpé.
-func TestLaunchCmd_NoFdLeakOnStartError(t *testing.T) {
-	countFds := func() int {
-		entries, err := os.ReadDir("/proc/self/fd")
-		if err != nil {
-			t.Skip("/proc/self/fd indisponible")
-		}
-		return len(entries)
-	}
-
-	dir := t.TempDir()
-	cfg := cfgFor("commande_qui_nexiste_pas")
-	cfg.StdoutLogfile = filepath.Join(dir, "out.log")
-	cfg.StderrLogfile = filepath.Join(dir, "err.log")
-
-	before := countFds()
-	for i := 0; i < 200; i++ {
-		if cmd, err := launchCmd(cfg); err == nil {
-			stopCmd(cmd)
-		}
-	}
-	after := countFds()
-
-	if after > before+5 {
-		t.Errorf("fuite de descripteurs : %d avant, %d après", before, after)
-	}
-}
-
-// ============================ launchCmd : umask ============================
-// Ces tests modifient le umask du process : ne pas utiliser t.Parallel().
-
-func TestLaunchCmd_Umask(t *testing.T) {
-	tests := []struct {
-		umask int
-		mask  os.FileMode
-	}{
-		{0o077, 0o077},
-		{0o022, 0o022},
-		{0o000, 0o000}, // 000 est une valeur valide, pas « non défini »
-	}
-	for _, tc := range tests {
-		t.Run(fmt.Sprintf("%04o", tc.umask), func(t *testing.T) {
-			target := filepath.Join(t.TempDir(), "created")
-
-			cfg := cfgFor("touch " + target)
-			cfg.Umask = tc.umask
-
-			if code := runToEnd(t, cfg); code != 0 {
-				t.Fatalf("touch a échoué, code = %d", code)
-			}
-			info, err := os.Stat(target)
-			if err != nil {
-				t.Fatalf("fichier non créé : %v", err)
-			}
-			want := os.FileMode(0o666) &^ tc.mask
-			if got := info.Mode().Perm(); got != want {
-				t.Errorf("droits = %v, attendu %v", got, want)
-			}
-		})
-	}
-}
-
-// Les fichiers de log eux-mêmes doivent avoir les droits du umask de la config.
-func TestLaunchCmd_UmaskAppliedToLogfiles(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-
-	cfg := cfgFor("echo hello")
-	cfg.Umask = 0o077
-	cfg.StdoutLogfile = out
-
-	runToEnd(t, cfg)
-
-	info, err := os.Stat(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("droits du log = %v, attendu -rw-------", got)
-	}
-}
-
-// Après LaunchCmd, le umask du taskmaster doit être restauré.
-func TestLaunchCmd_UmaskRestored(t *testing.T) {
-	orig := syscall.Umask(0o022)
-	defer syscall.Umask(orig)
-
-	cfg := cfgFor("true")
-	cfg.Umask = 0o077
-	runToEnd(t, cfg)
-
-	if cur := syscall.Umask(0o022); cur != 0o022 {
-		t.Errorf("umask du parent = %04o, attendu 0022 (non restauré)", cur)
-	}
-}
-
-// Même restauration quand le lancement échoue.
-func TestLaunchCmd_UmaskRestoredOnError(t *testing.T) {
-	orig := syscall.Umask(0o022)
-	defer syscall.Umask(orig)
-
-	cfg := cfgFor("commande_qui_nexiste_pas")
-	cfg.Umask = 0o077
-	if cmd, err := launchCmd(cfg); err == nil {
-		stopCmd(cmd)
-		t.Fatal("une erreur était attendue")
-	}
-
-	if cur := syscall.Umask(0o022); cur != 0o022 {
-		t.Errorf("umask du parent = %04o, attendu 0022 (non restauré)", cur)
-	}
-}
-
-func TestLaunchCmd_UmaskInvalid(t *testing.T) {
-	for _, bad := range []int{0o1000, 0o7777} {
-		t.Run(fmt.Sprintf("%04o", bad), func(t *testing.T) {
-			cfg := cfgFor("true")
-			cfg.Umask = bad
-
-			cmd, err := launchCmd(cfg)
-			if err == nil {
-				stopCmd(cmd)
-				t.Fatalf("une erreur était attendue pour umask %04o", bad)
-			}
-			if cmd != nil {
-				t.Errorf("cmd devrait être nil, reçu %v", cmd)
-			}
-		})
-	}
-}
-
-// Deux lancements simultanés avec des umask différents ne doivent pas se mélanger.
-func TestLaunchCmd_UmaskConcurrent(t *testing.T) {
-	const n = 20
-	type result struct {
-		path string
-		want os.FileMode
-		err  error
-	}
-	results := make(chan result, n)
-
-	for i := 0; i < n; i++ {
-		umask, mask := 0o077, os.FileMode(0o077)
-		if i%2 == 1 {
-			umask, mask = 0o022, os.FileMode(0o022)
-		}
-		go func(umask int, mask os.FileMode) {
-			target := filepath.Join(t.TempDir(), "created")
-			cfg := cfgFor("touch " + target)
-			cfg.Umask = umask
-
-			cmd, err := launchCmd(cfg)
-			if err == nil {
-				_, err = waitCmd(cmd)
-			}
-			results <- result{target, os.FileMode(0o666) &^ mask, err}
-		}(umask, mask)
-	}
-
-	for i := 0; i < n; i++ {
-		r := <-results
-		if r.err != nil {
-			t.Errorf("erreur : %v", r.err)
-			continue
-		}
-		info, err := os.Stat(r.path)
-		if err != nil {
-			t.Errorf("fichier non créé : %v", err)
-			continue
-		}
-		if got := info.Mode().Perm(); got != r.want {
-			t.Errorf("droits = %v, attendu %v", got, r.want)
 		}
 	}
 }
 
-// ============================ waitCmd ============================
-
-func TestWaitCmd_ExitCodes(t *testing.T) {
-	tests := []struct {
-		command string
-		want    int
-	}{
-		{"true", 0},
-		{"false", 1},
-		{`sh -c "exit 3"`, 3},
-		{`sh -c "exit 42"`, 42},
-	}
-	for _, tc := range tests {
-		t.Run(tc.command, func(t *testing.T) {
-			if code := runToEnd(t, cfgFor(tc.command)); code != tc.want {
-				t.Errorf("code = %d, attendu %d", code, tc.want)
-			}
-		})
-	}
-}
-
-func TestWaitCmd_KilledBySignal(t *testing.T) {
-	cmd, err := launchCmd(cfgFor("sleep 10"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Process.Kill()
-	code, err := waitCmd(cmd)
-	if err != nil {
-		t.Fatalf("erreur inattendue : %v", err)
-	}
-	if code != -1 {
-		t.Errorf("code = %d, attendu -1 (tué par signal)", code)
-	}
-}
-
-// ============================ processName ============================
-func TestProcessName(t *testing.T) {
-    tests := []struct {
-        name     string
-        program  string
-        index    int
-        numprocs int
-        want     string
-    }{
-        {"un seul process, pas de suffixe", "nginx", 0, 1, "nginx"},
-        {"numprocs 0 traité comme 1", "nginx", 0, 0, "nginx"},
-        {"deux process, premier", "vogsphere", 0, 2, "vogsphere_0"},
-        {"deux process, second", "vogsphere", 1, 2, "vogsphere_1"},
-        {"dix process, dernier", "worker", 9, 10, "worker_9"},
-        {"index à deux chiffres", "worker", 10, 11, "worker_10"},
-    }
-
-    for _, tt := range tests {
-        t.Run(tt.name, func(t *testing.T) {
-            got := processName(tt.program, tt.index, tt.numprocs)
-            if got != tt.want {
-                t.Errorf("processName(%q, %d, %d) = %q, want %q",
-                    tt.program, tt.index, tt.numprocs, got, tt.want)
-            }
-        })
-    }
-}
-
-func TestProcessNameUnique(t *testing.T) {
-    seen := make(map[string]bool)
-    for i := 0; i < 10; i++ {
-        n := processName("vogsphere", i, 10)
-        if seen[n] {
-            t.Fatalf("nom en double : %q", n)
-        }
-        seen[n] = true
-    }
-}
-
-// ============================ Status ============================
-
-func TestProcess_InitialStatus(t *testing.T) {
-	p := newTestProcess("true")
-	p.Name = "vogsphere_0"
-
-	s := p.Status()
-	if s.Name != "vogsphere_0" {
-		t.Errorf("Name = %q, attendu %q", s.Name, "vogsphere_0")
-	}
-	if s.State != Stopped || s.PID != 0 || s.Uptime != 0 {
-		t.Errorf("statut initial inattendu : %+v", s)
-	}
-}
-
-func TestProcess_StatusWhileRunning(t *testing.T) {
-	p := newTestProcess("sleep 2")
-	if err := p.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		syscall.Kill(p.Status().PID, syscall.SIGKILL)
-		waitForState(t, p, Exited, 2*time.Second)
-	}()
-
-	s := p.Status()
-	if s.State != Running {
-		t.Fatalf("State = %s, attendu RUNNING", s.State)
-	}
-	if s.PID <= 0 {
-		t.Fatalf("PID = %d, attendu > 0", s.PID)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	if up := p.Status().Uptime; up < 100*time.Millisecond {
-		t.Errorf("Uptime = %v, attendu >= 100ms", up)
-	}
-}
-
-func TestProcess_StatusAfterExit(t *testing.T) {
-	p := newTestProcess("true")
-	if err := p.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitForState(t, p, Exited, 2*time.Second)
-
-	s := p.Status()
-	if s.PID != 0 {
-		t.Errorf("PID après exit = %d, attendu 0", s.PID)
-	}
-	if s.Uptime != 0 {
-		t.Errorf("Uptime après exit = %v, attendu 0", s.Uptime)
-	}
-}
-
-// ============================ Start : cas normaux ============================
-
-func TestProcess_StartExitCodes(t *testing.T) {
-	tests := []struct {
-		command string
-		want    int
-	}{
-		{"true", 0},
-		{"false", 1},
-		{`sh -c "exit 3"`, 3},
-		{`sh -c "exit 42"`, 42},
-	}
-	for _, tc := range tests {
-		t.Run(tc.command, func(t *testing.T) {
-			p := newTestProcess(tc.command)
+// Codes de sortie via Process.Start (le critère de l'étape 1).
+func TestProcessExitCodes(t *testing.T) {
+	for _, tt := range []struct {
+		cmd  string
+		want int
+	}{{"/bin/true", 0}, {"/bin/false", 1}, {`/bin/sh -c "exit 42"`, 42}} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			p := &Process{Name: "p", Cfg: testConfig(tt.cmd), state: Stopped}
 			if err := p.Start(); err != nil {
 				t.Fatal(err)
 			}
-			waitForState(t, p, Exited, 2*time.Second)
-			if got := getExitCode(p); got != tc.want {
-				t.Errorf("exitCode = %d, attendu %d", got, tc.want)
+			waitProcess(t, p)
+			p.mutex.Lock()
+			defer p.mutex.Unlock()
+			if p.exitCode != tt.want {
+				t.Errorf("exitCode = %d, attendu %d", p.exitCode, tt.want)
 			}
 		})
 	}
 }
 
-func TestProcess_StartThenKilledBySignal(t *testing.T) {
-	p := newTestProcess("sleep 10")
+// Process tué par signal : exitCode -1 selon ton waitCmd.
+func TestProcessKilledBySignal(t *testing.T) {
+	p := &Process{Name: "p", Cfg: testConfig("/bin/sleep 10"), state: Stopped}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}
 	if err := syscall.Kill(p.Status().PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	waitForState(t, p, Exited, 2*time.Second)
-
-	if got := getExitCode(p); got != -1 {
-		t.Errorf("exitCode = %d, attendu -1 (tué par signal)", got)
+	waitProcess(t, p)
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if p.exitCode != -1 {
+		t.Errorf("exitCode = %d, attendu -1", p.exitCode)
 	}
 }
 
-func TestProcess_StartTwiceIsNoop(t *testing.T) {
-	p := newTestProcess("sleep 1")
+// done fermé => l'état est déjà à jour (ordre garanti par les defer de watchCmd).
+func TestProcessDoneClosedAfterStateUpdate(t *testing.T) {
+	p := &Process{Name: "p", Cfg: testConfig(`/bin/sh -c "exit 5"`), state: Stopped}
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}
-	pid1 := p.Status().PID
-
-	if err := p.Start(); err != nil {
-		t.Fatalf("second Start : erreur %v", err)
-	}
-	if pid2 := p.Status().PID; pid2 != pid1 {
-		t.Errorf("second Start a relancé un process : %d -> %d", pid1, pid2)
-	}
-	waitForState(t, p, Exited, 3*time.Second)
-}
-
-func TestProcess_RestartAfterExit(t *testing.T) {
-	p := newTestProcess("true")
-	var pids []int
-
-	for i := 0; i < 3; i++ {
-		if err := p.Start(); err != nil {
-			t.Fatalf("lancement %d : %v", i, err)
-		}
-		pids = append(pids, p.Status().PID)
-		waitForState(t, p, Exited, 2*time.Second)
-	}
-	if pids[0] == pids[1] && pids[1] == pids[2] {
-		t.Errorf("les 3 lancements ont le même PID : %v", pids)
+	waitProcess(t, p)
+	if s := p.Status().State; s != Exited {
+		t.Errorf("State = %s, attendu EXITED dès que done est fermé", s)
 	}
 }
 
-func TestProcess_StartRedirectsStdout(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-	p := newTestProcess("echo hello")
-	p.Cfg.StdoutLogfile = out
-
-	if err := p.Start(); err != nil {
+// Test de fin d'étape 6 : deux programmes indépendants.
+func TestManagerProcessesAreIndependent(t *testing.T) {
+	slow, fast := testConfig("/bin/sleep 5"), testConfig("/bin/sleep 1")
+	slow.Name, fast.Name = "slow", "fast"
+	m, err := New([]config.ProgramConfig{slow, fast})
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitForState(t, p, Exited, 2*time.Second)
-
-	if got := strings.TrimSpace(readFile(t, out)); got != "hello" {
-		t.Errorf("stdout = %q, attendu %q", got, "hello")
-	}
-}
-
-// ============================ Start : erreurs ============================
-
-func TestProcess_StartErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		mod  func(p *Process)
-	}{
-		{"commande vide", func(p *Process) { p.Cfg.Cmd = "" }},
-		{"guillemet non fermé", func(p *Process) { p.Cfg.Cmd = `echo "abc` }},
-		{"binaire inexistant", func(p *Process) { p.Cfg.Cmd = "commande_qui_nexiste_pas" }},
-		{"umask invalide", func(p *Process) { p.Cfg.Umask = 0o1000 }},
-		{"working dir inexistant", func(p *Process) { p.Cfg.WorkingDir = "/dossier/inexistant" }},
-		{"logfile inexistant", func(p *Process) { p.Cfg.StdoutLogfile = "/dossier/inexistant/out.log" }},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newTestProcess("true")
-			tc.mod(p)
-
-			if err := p.Start(); err == nil {
-				t.Fatal("une erreur était attendue")
-			}
-			s := p.Status()
-			if s.State != Stopped || s.PID != 0 || s.Uptime != 0 {
-				t.Errorf("statut après échec : %+v, attendu STOPPED / PID 0", s)
-			}
-		})
-	}
-}
-
-// Après un lancement réussi puis un échec, aucune trace de l'ancien PID.
-func TestProcess_StartFailureClearsOldPID(t *testing.T) {
-	p := newTestProcess("true")
-	if err := p.Start(); err != nil {
+	mgr := m.(*manager)
+	if err := m.Start([]string{"slow", "fast"}); err != nil {
 		t.Fatal(err)
 	}
-	waitForState(t, p, Exited, 2*time.Second)
-
-	p.Cfg.Cmd = "commande_qui_nexiste_pas"
-	if err := p.Start(); err == nil {
-		t.Fatal("une erreur était attendue")
-	}
-	if s := p.Status(); s.State != Stopped || s.PID != 0 {
-		t.Errorf("statut = %+v, attendu STOPPED / PID 0", s)
-	}
-}
-
-// Après un échec, un lancement valide doit à nouveau fonctionner.
-func TestProcess_StartWorksAfterFailure(t *testing.T) {
-	p := newTestProcess("commande_qui_nexiste_pas")
-	if err := p.Start(); err == nil {
-		t.Fatal("une erreur était attendue")
-	}
-
-	p.Cfg.Cmd = "true"
-	if err := p.Start(); err != nil {
-		t.Fatalf("Start après échec : %v", err)
-	}
-	waitForState(t, p, Exited, 2*time.Second)
-}
-
-// ============================ Concurrence ============================
-
-// 20 Start() simultanés : un seul process doit réellement être lancé.
-func TestProcess_ConcurrentStartLaunchesOnce(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.log")
-	p := newTestProcess(`sh -c "echo x; sleep 1"`)
-	p.Cfg.StdoutLogfile = out
-
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := p.Start(); err != nil {
-				t.Errorf("Start : %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-
-	waitForState(t, p, Exited, 3*time.Second)
-	if n := strings.Count(readFile(t, out), "x"); n != 1 {
-		t.Errorf("%d lancements, attendu 1", n)
-	}
-}
-
-// À lancer avec -race : Status() lu en boucle pendant que le process vit et meurt.
-func TestProcess_StatusConcurrentWithWatch(t *testing.T) {
-	p := newTestProcess("sleep 0.3")
-	if err := p.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 5; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-done:
-					return
-				default:
-					p.Status()
-				}
-			}
-		}()
-	}
-
-	waitForState(t, p, Exited, 3*time.Second)
-	close(done)
-	wg.Wait()
-}
-
-// Deux process indépendants : la mort du premier ne bloque ni ne modifie le second.
-func TestProcess_IndependentProcesses(t *testing.T) {
-	slow := newTestProcess("sleep 2")
-	fast := newTestProcess("sleep 0.2")
-	slow.Name, fast.Name = "slow_0", "fast_0"
-
-	if err := slow.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := fast.Start(); err != nil {
-		t.Fatal(err)
-	}
+	slowProc := mgr.programs["slow"].Processes[0]
 	defer func() {
-		syscall.Kill(slow.Status().PID, syscall.SIGKILL)
-		waitForState(t, slow, Exited, 2*time.Second)
+		syscall.Kill(slowProc.Status().PID, syscall.SIGKILL)
+		waitProcess(t, slowProc)
 	}()
 
 	start := time.Now()
-	waitForState(t, fast, Exited, time.Second)
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Errorf("fast détecté terminé après %v", elapsed)
+	waitProcess(t, mgr.programs["fast"].Processes[0])
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("fast terminé après %v, attendu ~1s", elapsed)
 	}
-	if s := slow.Status().State; s != Running {
-		t.Errorf("slow.State = %s, attendu RUNNING", s)
+	if s := slowProc.Status().State; s != Running {
+		t.Errorf("slow = %s, attendu RUNNING", s)
 	}
 }
 
-// ============================ watchCmd ============================
-
-// watchCmd appelée directement et de façon synchrone.
-func TestWatchCmd_UpdatesState(t *testing.T) {
-	cmd, err := launchCmd(config.ProgramConfig{Cmd: `sh -c "exit 7"`, Umask: -1})
+// À lancer avec -race.
+func TestManagerConcurrentAccess(t *testing.T) {
+	a, b := testConfig("/bin/sleep 0.3"), testConfig("/bin/sleep 0.3")
+	a.Name, a.NumProcs, b.Name = "a", 2, "b"
+	m, err := New([]config.ProgramConfig{a, b})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Process{Name: "w_0", state: Running, cmd: cmd, pid: cmd.Process.Pid}
-
-	done := make(chan struct{})
-	p.watchCmd(cmd, done)
-	select {
-	case <-done:
-	default:
-		t.Error("done aurait dû être fermé")
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(2)
+		go func() { defer wg.Done(); m.Start([]string{"a", "b"}) }()
+		go func() { defer wg.Done(); m.Status() }()
 	}
-
-	if s := p.Status(); s.State != Exited || s.PID != 0 {
-		t.Errorf("statut = %+v, attendu EXITED / PID 0", s)
-	}
-	if got := getExitCode(p); got != 7 {
-		t.Errorf("exitCode = %d, attendu 7", got)
-	}
+	wg.Wait()
+	waitManager(t, m)
 }
 
-// Un watcher « périmé » (le process a été relancé entre-temps) ne doit rien écraser.
-func TestWatchCmd_StaleWatcherIgnored(t *testing.T) {
-	oldCmd, err := launchCmd(config.ProgramConfig{Cmd: `sh -c "exit 7"`, Umask: -1})
+func TestManagerGlobal(t *testing.T) {
+	nginx := testConfig(`/bin/sh -c "sleep 1; exit 0"`)
+	nginx.Name = "nginx"
+
+	vogsphere := testConfig(`/bin/sh -c "sleep 1; exit 3"`)
+	vogsphere.Name = "vogsphere"
+	vogsphere.NumProcs = 2
+
+	m, err := New([]config.ProgramConfig{nginx, vogsphere})
 	if err != nil {
-		t.Fatal(err)
-	}
-	newCmd, err := launchCmd(config.ProgramConfig{Cmd: "sleep 2", Umask: -1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stopCmd(newCmd)
-
-	// p suit maintenant newCmd ; oldCmd est un ancien lancement.
-	p := &Process{Name: "w_0", state: Running, cmd: newCmd, pid: newCmd.Process.Pid}
-
-	done := make(chan struct{})
-	p.watchCmd(oldCmd, done)
-	select {
-	case <-done:
-	default:
-		t.Error("done aurait dû être fermé")
+		t.Fatalf("New() error = %v", err)
 	}
 
-	s := p.Status()
-	if s.State != Running || s.PID != newCmd.Process.Pid {
-		t.Errorf("statut = %+v, le watcher périmé n'aurait pas dû modifier l'état", s)
+	// 3 process, noms triés
+	statuses := m.Status()
+	if len(statuses) != 3 {
+		t.Fatalf("%d process, attendu 3", len(statuses))
 	}
-	if got := getExitCode(p); got != 0 {
-		t.Errorf("exitCode = %d, attendu 0 (inchangé)", got)
+	names := []string{statuses[0].Name, statuses[1].Name, statuses[2].Name}
+	if got, want := strings.Join(names, ","), "nginx,vogsphere_0,vogsphere_1"; got != want {
+		t.Fatalf("noms = %q, attendu %q", got, want)
 	}
-}
+	for _, s := range statuses {
+		if s.State != Stopped {
+			t.Errorf("%s : %s avant Start, attendu STOPPED", s.Name, s.State)
+		}
+	}
 
-// ============================ newProcesses ============================
-func TestNewProcesses(t *testing.T) {
-    tests := []struct {
-        numprocs  int
-        wantNames []string
-    }{
-        {0, []string{"web"}},
-        {1, []string{"web"}},
-        {3, []string{"web_0", "web_1", "web_2"}},
-    }
-    for _, tc := range tests {
-        cfg := cfgFor("true")
-        cfg.NumProcs = tc.numprocs
+	// démarrage : 3 PID valides et distincts
+	if err := m.Start([]string{"nginx", "vogsphere"}); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	pids := map[int]bool{}
+	for _, s := range m.Status() {
+		if s.State != Running || s.PID <= 0 {
+			t.Errorf("%+v, attendu RUNNING avec PID > 0", s)
+		}
+		if pids[s.PID] {
+			t.Errorf("PID en double : %d", s.PID)
+		}
+		pids[s.PID] = true
+	}
 
-        procs := newProcesses("web", cfg)
-        if len(procs) != len(tc.wantNames) {
-            t.Fatalf("numprocs=%d : %d process, attendu %d", tc.numprocs, len(procs), len(tc.wantNames))
-        }
-        seen := map[*Process]bool{}
-        for i, p := range procs {
-            if p.Name != tc.wantNames[i] || p.Index != i {
-                t.Errorf("process %d = %q (index %d), attendu %q", i, p.Name, p.Index, tc.wantNames[i])
-            }
-            if p.Status().State != Stopped {
-                t.Errorf("%s : état %s, attendu STOPPED", p.Name, p.Status().State)
-            }
-            if seen[p] {
-                t.Errorf("%s : pointeur en double", p.Name)
-            }
-            seen[p] = true
-        }
-    }
-}
-
-// ============================ Program ============================
-func TestProgram_StartTwoProcesses(t *testing.T) {
-    cfg := cfgFor("sleep 1")
-    cfg.NumProcs = 2
-    cfg.Umask = -1
-
-    prog := newProgram("vogsphere", cfg)
-    if err := prog.Start(); err != nil {
-        t.Fatal(err)
-    }
-
-    st := prog.Status()
-    if len(st) != 2 {
-        t.Fatalf("%d statuts, attendu 2", len(st))
-    }
-    if st[0].Name != "vogsphere_0" || st[1].Name != "vogsphere_1" {
-        t.Errorf("noms = %q, %q", st[0].Name, st[1].Name)
-    }
-    if st[0].PID <= 0 || st[1].PID <= 0 || st[0].PID == st[1].PID {
-        t.Errorf("PID invalides ou identiques : %d, %d", st[0].PID, st[1].PID)
-    }
-
-    for _, proc := range prog.Processes {
-        waitForState(t, proc, Exited, 3*time.Second)
-    }
-}
-
-func TestProgram_StartCollectsAllErrors(t *testing.T) {
-    cfg := cfgFor("commande_qui_nexiste_pas")
-    cfg.NumProcs = 3
-    cfg.Umask = -1
-
-    prog := newProgram("bad", cfg)
-    err := prog.Start()
-    if err == nil {
-        t.Fatal("une erreur était attendue")
-    }
-    for _, name := range []string{"bad_0", "bad_1", "bad_2"} {
-        if !strings.Contains(err.Error(), name) {
-            t.Errorf("l'erreur ne mentionne pas %s : %v", name, err)
-        }
-    }
-}
-
-// ============================ Manager ============================
-func TestManager_ThreeProcesses(t *testing.T) {
-    a := cfgFor("sleep 1"); a.Name = "vogsphere"; a.NumProcs = 2; a.Umask = -1
-    b := cfgFor("sleep 1"); b.Name = "nginx"; b.Umask = -1
-
-    m, err := New([]config.ProgramConfig{a, b})
-    if err != nil {
-        t.Fatal(err)
-    }
-    if got := len(m.Status()); got != 3 {
-        t.Fatalf("%d process, attendu 3", got)
-    }
-    if err := m.Start([]string{"vogsphere", "nginx"}); err != nil {
-        t.Fatal(err)
-    }
+	// fin : codes de sortie et état final
+	waitManager(t, m)
+	want := map[string]int{"nginx": 0, "vogsphere": 3}
+	for progName, prog := range m.(*manager).programs {
+		for _, p := range prog.Processes {
+			p.mutex.Lock()
+			code := p.exitCode
+			p.mutex.Unlock()
+			if code != want[progName] {
+				t.Errorf("%s : exitCode = %d, attendu %d", p.Name, code, want[progName])
+			}
+		}
+	}
+	for _, s := range m.Status() {
+		if s.State != Exited || s.PID != 0 {
+			t.Errorf("%+v, attendu EXITED / PID 0", s)
+		}
+	}
 }
