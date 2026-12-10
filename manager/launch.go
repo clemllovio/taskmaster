@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"taskmaster/config"
 )
@@ -126,5 +127,22 @@ func (p *Process) watchCmd(cmd *exec.Cmd, done chan struct{}) {
 
 	p.exitCode = exitCode
 	p.pid = 0
-	p.state = Exited
+	p.setStateLocked(Exited)
+}
+
+func (p *Process) promoteToRunning(cmd *exec.Cmd, done chan struct{}, deadline time.Duration) {
+	timer := time.NewTimer(deadline)
+	defer timer.Stop()
+
+	
+	select {
+		case <-timer.C:
+			p.mutex.Lock()
+			defer p.mutex.Unlock()
+			if p.cmd == cmd && p.state == Starting {
+				p.setStateLocked(Running)
+			}
+		case  <-done:
+			return
+	}
 }
