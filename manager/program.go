@@ -13,12 +13,17 @@ type Program struct {
 	Processes []*Process
 }
 
-func newProgram(name string, cfg config.ProgramConfig) *Program {
+func newProgram(name string, cfg config.ProgramConfig) (*Program, error) {
+	processes, err := newProcesses(name, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("program %q: %w", name, err)
+	}
+
 	return &Program{
 		Name:      name,
 		Cfg:       cfg,
-		Processes: newProcesses(name, cfg),
-	}
+		Processes: processes,
+	}, nil
 }
 
 func (p *Program) Start() error {

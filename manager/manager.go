@@ -39,7 +39,11 @@ func New(cfgs []config.ProgramConfig) (Manager, error) {
 		if _, exists := m.programs[cfg.Name]; exists {
 			return nil, fmt.Errorf("duplicate program name: %q", cfg.Name)
 		}
-		m.programs[cfg.Name] = newProgram(cfg.Name, cfg)
+		prog, err := newProgram(cfg.Name, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("program %q: %w", cfg.Name, err)
+		}
+		m.programs[cfg.Name] = prog
 	}
 
 	return m, nil

@@ -116,18 +116,30 @@ func (p *Process) watchCmd(cmd *exec.Cmd, done chan struct{}) {
 	if err != nil {
 		// log the error
 	}
-
+	
 	p.mutex.Lock()
-	defer p.mutex.Unlock()
-
 	if p.cmd != cmd {
 		// log the error
+		
+		p.mutex.Unlock()
 		return
 	}
-
+	
+	wasStarting := p.state == Starting // TODO startretries : mort pendant STARTING = échec de démarrage,
+	restart := !p.stopRequested && !wasStarting && shouldRestart(p.policy, exitCode, p.Cfg.ExitCodes)
+	
 	p.exitCode = exitCode
 	p.pid = 0
 	p.setStateLocked(Exited)
+	p.mutex.Unlock()
+
+	if restart {
+		go func() {
+    		if err := p.Start(); err != nil {
+        		// log: restart failed
+    		}
+		}()
+	}
 }
 
 func (p *Process) promoteToRunning(cmd *exec.Cmd, done chan struct{}, deadline time.Duration) {
@@ -138,10 +150,10 @@ func (p *Process) promoteToRunning(cmd *exec.Cmd, done chan struct{}, deadline t
 	select {
 		case <-timer.C:
 			p.mutex.Lock()
-			defer p.mutex.Unlock()
 			if p.cmd == cmd && p.state == Starting {
 				p.setStateLocked(Running)
 			}
+			p.mutex.Unlock()
 		case  <-done:
 			return
 	}

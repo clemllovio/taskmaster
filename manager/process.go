@@ -2,6 +2,7 @@ package manager
 
 import (
 	"os/exec"
+	"fmt"
 	"sync"
 	"time"
 
@@ -9,21 +10,29 @@ import (
 )
 
 type Process struct {
-	Name  string
-	Index int
-	Cfg   config.ProgramConfig
+	Name  			string
+	Index 			int
+	Cfg   			config.ProgramConfig
 
-	mutex     sync.Mutex
-	cmd       *exec.Cmd
-	state     State
-	pid       int
-	startedAt time.Time
-	exitCode  int
-	done      chan struct{}
+	policy   		RestartPolicy
+	stopRequested	bool
+
+	mutex     		sync.Mutex
+	cmd       		*exec.Cmd
+	state     		State
+	pid       		int
+	startedAt 		time.Time
+	exitCode  		int
+	done      		chan struct{}
 }
 
-func newProcesses(name string, cfg config.ProgramConfig) []*Process {
+func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 	numprocs := max(cfg.NumProcs, 1)
+
+	policy, err := ParseRestartPolicy(cfg.AutoRestart)
+    if err != nil {
+        return nil, fmt.Errorf("program %q: %w", name, err)
+    }
 
 	processes := make([]*Process, 0, numprocs)
 	for i := 0; i < numprocs; i++ {
@@ -31,11 +40,13 @@ func newProcesses(name string, cfg config.ProgramConfig) []*Process {
 			Name:  processName(name, i, numprocs),
 			Index: i,
 			Cfg:   cfg,
+			policy: policy,
+			stopRequested: false,
 			state: Stopped,
 		})
 	}
 
-	return processes
+	return processes, nil
 }
 
 func (p *Process) Start() error {
@@ -59,6 +70,7 @@ func (p *Process) Start() error {
 	p.pid = cmd.Process.Pid
 	p.startedAt = time.Now()
 	p.exitCode = 0
+	p.stopRequested = false
 	p.setStateLocked(Starting)
 
 	if p.Cfg.StartSecs <= 0 {

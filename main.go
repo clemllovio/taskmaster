@@ -1,14 +1,24 @@
 package main
 
-// import (
-// 	"fmt"
-// 	"taskmaster/manager"
-// )
+import (
+	"fmt"
+	"os"
+	"time"
 
-// var cmd string = `a 'b' "c" \d`
+	"taskmaster/config"
+	"taskmaster/manager"
+)
 
-// func main() {
-// 	cmd, args, error := manager.SplitCmd(cmd)
+func main() {
+	cfgs := []config.ProgramConfig{
+		{Name: "A", Cmd: "sleep 1", AutoRestart: "always", ExitCodes: []int{0}, StartSecs: 0, NumProcs: 1},
+		{Name: "B", Cmd: "false", AutoRestart: "unexpected", ExitCodes: []int{0}, StartSecs: 0, NumProcs: 1},
+		{Name: "C", Cmd: "false", AutoRestart: "unexpected", ExitCodes: []int{1}, StartSecs: 0, NumProcs: 1},
+		{Name: "D", Cmd: "true", AutoRestart: "never", ExitCodes: []int{0}, StartSecs: 0, NumProcs: 1},
+	}
 
-// 	fmt.Println(cmd, args, error)
-// }
+	if err := manager.Demo(cfgs, 8*time.Second); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
