@@ -863,3 +863,468 @@ func TestManagerGlobal(t *testing.T) {
 		}
 	}
 }
+
+// ---------- helpers machine à états ----------
+
+func waitForState(t *testing.T, p *Process, want State, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last State
+	for time.Now().Before(deadline) {
+		last = p.Status().State
+		if last == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s : état %s après %v, attendu %s", p.Name, last, timeout, want)
+}
+
+// observe les états successifs (sans doublons consécutifs) jusqu'à EXITED.
+func observeUntilExited(t *testing.T, p *Process, timeout time.Duration) []State {
+	t.Helper()
+	var seen []State
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		s := p.Status().State
+		if len(seen) == 0 || seen[len(seen)-1] != s {
+			seen = append(seen, s)
+		}
+		if s == Exited {
+			return seen
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s : pas EXITED après %v, états vus : %v", p.Name, timeout, seen)
+	return nil
+}
+
+func hasState(states []State, s State) bool {
+	for _, x := range states {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func killAndWait(t *testing.T, p *Process) {
+	t.Helper()
+	if pid := p.Status().PID; pid > 0 {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+	waitProcess(t, p)
+}
+
+func startSecsConfig(command string, secs int) config.ProgramConfig {
+	cfg := testConfig(command)
+	cfg.StartSecs = secs
+	return cfg
+}
+
+// ---------- canTransition / setStateLocked ----------
+
+func TestCanTransitionTable(t *testing.T) {
+	allowed := map[State][]State{
+		Stopped:  {Starting, Fatal},
+		Starting: {Running, Backoff, Stopping, Exited, Fatal},
+		Running:  {Stopping, Exited, Fatal},
+		Backoff:  {Starting, Stopping, Fatal},
+		Stopping: {Stopped, Exited, Fatal},
+		Exited:   {Starting, Fatal},
+		Fatal:    {},
+	}
+	all := []State{Stopped, Starting, Running, Backoff, Stopping, Exited, Fatal}
+
+	for _, from := range all {
+		for _, to := range all {
+			want := false
+			for _, ok := range allowed[from] {
+				if ok == to {
+					want = true
+				}
+			}
+			if got := canTransition(from, to); got != want {
+				t.Errorf("canTransition(%s -> %s) = %v, attendu %v", from, to, got, want)
+			}
+		}
+	}
+	if canTransition("", Starting) || canTransition("BOGUS", Running) {
+		t.Error("un état inconnu ne doit autoriser aucune transition")
+	}
+}
+
+func TestCanTransitionKeyCases(t *testing.T) {
+	if !canTransition(Starting, Running) {
+		t.Error("STARTING -> RUNNING doit être autorisé")
+	}
+	if !canTransition(Starting, Exited) {
+		t.Error("STARTING -> EXITED doit être autorisé (mort avant starttime)")
+	}
+	if !canTransition(Running, Exited) {
+		t.Error("RUNNING -> EXITED doit être autorisé")
+	}
+	if canTransition(Exited, Running) {
+		t.Error("EXITED -> RUNNING doit être interdit")
+	}
+	if canTransition(Stopped, Running) {
+		t.Error("STOPPED -> RUNNING doit être interdit (il faut passer par STARTING)")
+	}
+}
+
+func TestSetStateLocked(t *testing.T) {
+	p := &Process{state: Stopped}
+
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	if !p.setStateLocked(Starting) || p.state != Starting {
+		t.Fatalf("STOPPED -> STARTING refusé, état = %s", p.state)
+	}
+	if p.setStateLocked(Stopped) || p.state != Starting {
+		t.Errorf("STARTING -> STOPPED doit être refusé et l'état inchangé, état = %s", p.state)
+	}
+	if !p.setStateLocked(Running) || p.state != Running {
+		t.Errorf("STARTING -> RUNNING refusé, état = %s", p.state)
+	}
+	if !p.setStateLocked(Exited) || p.state != Exited {
+		t.Errorf("RUNNING -> EXITED refusé, état = %s", p.state)
+	}
+	if p.setStateLocked(Running) || p.state != Exited {
+		t.Errorf("EXITED -> RUNNING doit être refusé, état = %s", p.state)
+	}
+}
+
+// ---------- promoteToRunning (appel direct, délais courts) ----------
+
+func TestPromoteToRunningPromotesStarting(t *testing.T) {
+	cmd := exec.Command("x")
+	p := &Process{state: Starting, cmd: cmd}
+	p.promoteToRunning(cmd, nil, 10*time.Millisecond) // done nil : jamais prêt, seul le timer répond
+	if got := p.Status().State; got != Running {
+		t.Errorf("état = %s, attendu RUNNING", got)
+	}
+}
+
+func TestPromoteToRunningDoesNotOverwriteExited(t *testing.T) {
+	cmd := exec.Command("x")
+	p := &Process{state: Exited, cmd: cmd}
+	p.promoteToRunning(cmd, nil, 10*time.Millisecond)
+	if got := p.Status().State; got != Exited {
+		t.Errorf("le timer a écrasé EXITED : état = %s", got)
+	}
+}
+
+func TestPromoteToRunningIgnoresStaleLaunch(t *testing.T) {
+	oldCmd, newCmd := exec.Command("old"), exec.Command("new")
+	p := &Process{state: Starting, cmd: newCmd} // une relance a eu lieu entre-temps
+	p.promoteToRunning(oldCmd, nil, 10*time.Millisecond)
+	if got := p.Status().State; got != Starting {
+		t.Errorf("un timer périmé a promu le nouveau lancement : état = %s", got)
+	}
+}
+
+func TestPromoteToRunningStopsWhenDoneClosed(t *testing.T) {
+	cmd := exec.Command("x")
+	p := &Process{state: Starting, cmd: cmd}
+	done := make(chan struct{})
+
+	returned := make(chan struct{})
+	go func() {
+		p.promoteToRunning(cmd, done, time.Hour) // délai énorme
+		close(returned)
+	}()
+
+	close(done)
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("promoteToRunning ne s'arrête pas quand done est fermé")
+	}
+	if got := p.Status().State; got != Starting {
+		t.Errorf("état = %s, attendu STARTING (inchangé)", got)
+	}
+}
+
+// ---------- scénarios starttime ----------
+
+// Critère de l'étape 4 : sleep 10, starttime 2 => STARTING puis RUNNING après ~2 s.
+func TestStartTimePromotesToRunningAfterDelay(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 10", 2), state: Stopped}
+	begin := time.Now()
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, p)
+
+	if got := p.Status().State; got != Starting {
+		t.Fatalf("juste après Start() : %s, attendu STARTING", got)
+	}
+	time.Sleep(time.Second)
+	if got := p.Status().State; got != Starting {
+		t.Fatalf("à t=1s : %s, attendu STARTING", got)
+	}
+	waitForState(t, p, Running, 3*time.Second)
+	if elapsed := time.Since(begin); elapsed < 1900*time.Millisecond {
+		t.Errorf("RUNNING atteint après %v, avant starttime (2s)", elapsed)
+	}
+}
+
+// Critère de l'étape 5 : sleep 1, starttime 3 => EXITED sans jamais passer par RUNNING.
+func TestStartTimeProcessDiesBeforeStartTime(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 1", 3), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	seen := observeUntilExited(t, p, 5*time.Second)
+
+	if hasState(seen, Running) {
+		t.Errorf("le process est passé par RUNNING alors qu'il est mort avant starttime : %v", seen)
+	}
+	if len(seen) == 0 || seen[0] != Starting {
+		t.Errorf("états vus = %v, attendu STARTING puis EXITED", seen)
+	}
+	p.mutex.Lock()
+	code := p.exitCode
+	p.mutex.Unlock()
+	if code != 0 {
+		t.Errorf("exitCode = %d, attendu 0", code)
+	}
+}
+
+// Le timer ne doit pas ressusciter un process mort, même après l'échéance de starttime.
+func TestStartTimeTimerDoesNotOverwriteExited(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 0.2", 1), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitProcess(t, p)
+	time.Sleep(1300 * time.Millisecond) // on dépasse l'échéance du timer
+	status := p.Status()
+	if status.State != Exited || status.PID != 0 {
+		t.Errorf("statut = %+v, attendu EXITED / PID 0 après l'échéance", status)
+	}
+}
+
+// Critère de l'étape 7, cas 3 : false, starttime 0 => EXITED code 1.
+func TestStartTimeZeroFalseExitsWithCode1(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/false", 0), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	seen := observeUntilExited(t, p, 3*time.Second)
+	for _, s := range seen {
+		if s != Starting && s != Running && s != Exited {
+			t.Errorf("état inattendu %s dans %v", s, seen)
+		}
+	}
+	waitProcess(t, p)
+	p.mutex.Lock()
+	code := p.exitCode
+	p.mutex.Unlock()
+	if code != 1 {
+		t.Errorf("exitCode = %d, attendu 1", code)
+	}
+	if got := p.Status().State; got != Exited {
+		t.Errorf("état final = %s, attendu EXITED", got)
+	}
+}
+
+// starttime 0 : RUNNING quasi immédiat pour un process qui vit.
+func TestStartTimeZeroReachesRunningQuickly(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 10", 0), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, p)
+	waitForState(t, p, Running, time.Second)
+}
+
+// Cycle complet : STARTING -> RUNNING -> EXITED, avec le bon code.
+func TestStartTimeFullLifecycle(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig(`/bin/sh -c "sleep 1.5; exit 3"`, 1), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	seen := observeUntilExited(t, p, 5*time.Second)
+
+	want := []State{Starting, Running, Exited}
+	if fmt.Sprint(seen) != fmt.Sprint(want) {
+		t.Errorf("états vus = %v, attendu %v", seen, want)
+	}
+	p.mutex.Lock()
+	code := p.exitCode
+	p.mutex.Unlock()
+	if code != 3 {
+		t.Errorf("exitCode = %d, attendu 3", code)
+	}
+}
+
+// Tué par un signal pendant STARTING : EXITED, code -1, jamais RUNNING.
+func TestKilledWhileStarting(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 10", 5), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Status().State; got != Starting {
+		t.Fatalf("état = %s, attendu STARTING", got)
+	}
+	syscall.Kill(p.Status().PID, syscall.SIGKILL)
+	seen := observeUntilExited(t, p, 3*time.Second)
+	if hasState(seen, Running) {
+		t.Errorf("RUNNING vu alors que le process a été tué en STARTING : %v", seen)
+	}
+	waitProcess(t, p)
+	p.mutex.Lock()
+	code := p.exitCode
+	p.mutex.Unlock()
+	if code != -1 {
+		t.Errorf("exitCode = %d, attendu -1", code)
+	}
+}
+
+// Uptime : 0 en STARTING, > 0 en RUNNING, 0 après EXITED.
+func TestStatusUptimeFollowsState(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 1.5", 1), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if s := p.Status(); s.State != Starting || s.Uptime != 0 {
+		t.Errorf("statut en STARTING = %+v, attendu uptime 0", s)
+	}
+	waitForState(t, p, Running, 3*time.Second)
+	time.Sleep(50 * time.Millisecond)
+	if s := p.Status(); s.State != Running || s.Uptime <= 0 || s.PID <= 0 {
+		t.Errorf("statut en RUNNING = %+v, attendu uptime > 0 et PID > 0", s)
+	}
+	waitProcess(t, p)
+	if s := p.Status(); s.State != Exited || s.Uptime != 0 || s.PID != 0 {
+		t.Errorf("statut en EXITED = %+v, attendu uptime 0 et PID 0", s)
+	}
+}
+
+// ---------- Start() : garde-fous et relance ----------
+
+func TestStartIsNoopInBusyStates(t *testing.T) {
+	for _, st := range []State{Starting, Running, Backoff, Stopping} {
+		t.Run(string(st), func(t *testing.T) {
+			p := &Process{Name: "p", Cfg: testConfig("/bin/true"), state: st}
+			if err := p.Start(); err != nil {
+				t.Fatalf("Start() error = %v", err)
+			}
+			p.mutex.Lock()
+			defer p.mutex.Unlock()
+			if p.cmd != nil || p.state != st {
+				t.Errorf("Start() a agi en état %s (cmd=%v, état=%s)", st, p.cmd, p.state)
+			}
+		})
+	}
+}
+
+func TestRestartAfterExited(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig(`/bin/sh -c "exit 4"`, 0), state: Stopped}
+
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	firstDone := processDone(p)
+	waitProcess(t, p)
+	waitForState(t, p, Exited, time.Second)
+	p.mutex.Lock()
+	if p.exitCode != 4 {
+		t.Errorf("premier exitCode = %d, attendu 4", p.exitCode)
+	}
+	p.mutex.Unlock()
+
+	p.Cfg.Cmd = "/bin/true"
+	if err := p.Start(); err != nil {
+		t.Fatalf("relance depuis EXITED refusée : %v", err)
+	}
+	if secondDone := processDone(p); secondDone == firstDone {
+		t.Error("done n'a pas été recréé à la relance")
+	}
+	waitProcess(t, p)
+	waitForState(t, p, Exited, time.Second)
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if p.exitCode != 0 {
+		t.Errorf("exitCode après relance = %d, attendu 0 (remis à zéro)", p.exitCode)
+	}
+}
+
+// Relance rapide : le timer / watcher de l'ancien lancement ne touchent pas au nouveau.
+func TestRestartDoesNotInheritOldTimer(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 0.1", 1), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitProcess(t, p)
+	waitForState(t, p, Exited, time.Second)
+
+	p.Cfg = startSecsConfig("/bin/sleep 10", 3)
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, p)
+
+	time.Sleep(1300 * time.Millisecond) // l'ancien timer (1 s) aurait déjà tiré
+	if got := p.Status().State; got != Starting {
+		t.Errorf("état = %s, attendu STARTING (starttime du nouveau lancement = 3 s)", got)
+	}
+}
+
+// ---------- niveau Manager ----------
+
+func TestManagerStartTimePerProgram(t *testing.T) {
+	quick := startSecsConfig("/bin/sleep 5", 0)
+	quick.Name = "quick"
+	slow := startSecsConfig("/bin/sleep 5", 2)
+	slow.Name = "slow"
+
+	m, err := New([]config.ProgramConfig{quick, slow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := m.(*manager)
+	if err := m.Start([]string{"quick", "slow"}); err != nil {
+		t.Fatal(err)
+	}
+	quickProc := mgr.programs["quick"].Processes[0]
+	slowProc := mgr.programs["slow"].Processes[0]
+	defer killAndWait(t, quickProc)
+	defer killAndWait(t, slowProc)
+
+	waitForState(t, quickProc, Running, time.Second)
+	if got := slowProc.Status().State; got != Starting {
+		t.Errorf("slow = %s à t≈0, attendu STARTING", got)
+	}
+	waitForState(t, slowProc, Running, 3*time.Second)
+}
+
+// ---------- data races (à lancer avec -race) ----------
+
+func TestStatusConcurrentWithTransitions(t *testing.T) {
+	p := &Process{Name: "p", Cfg: startSecsConfig("/bin/sleep 1.2", 1), state: Stopped}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := processDone(p)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = p.Status()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	waitForState(t, p, Exited, time.Second)
+}
