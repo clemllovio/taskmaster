@@ -189,7 +189,7 @@ package manager
 // 	}
 // }
 
-// func TestLaunchCmdLogsAndUmask(t *testing.T) {
+// func TestbuildAndStartCmdLogsAndUmask(t *testing.T) {
 // 	dir := t.TempDir()
 // 	stdoutPath := filepath.Join(dir, "stdout.log")
 // 	stderrPath := filepath.Join(dir, "stderr.log")
@@ -199,9 +199,9 @@ package manager
 // 	cfg.StderrLogfile = stderrPath
 // 	cfg.Umask = 0o027
 
-// 	cmd, err := launchCmd(cfg)
+// 	cmd, err := buildAndStartCmd(cfg)
 // 	if err != nil {
-// 		t.Fatalf("launchCmd() error = %v", err)
+// 		t.Fatalf("buildAndStartCmd() error = %v", err)
 // 	}
 // 	if _, err := waitCmd(cmd); err != nil {
 // 		t.Fatalf("waitCmd() error = %v", err)
@@ -226,40 +226,40 @@ package manager
 // 	}
 // }
 
-// func TestLaunchCmdErrorsAndRestoresUmask(t *testing.T) {
+// func TestbuildAndStartCmdErrorsAndRestoresUmask(t *testing.T) {
 // 	cfg := testConfig(" ")
-// 	if _, err := launchCmd(cfg); !errors.Is(err, errEmptyCmd) {
-// 		t.Errorf("launchCmd(empty command) error = %v, want %v", err, errEmptyCmd)
+// 	if _, err := buildAndStartCmd(cfg); !errors.Is(err, errEmptyCmd) {
+// 		t.Errorf("buildAndStartCmd(empty command) error = %v, want %v", err, errEmptyCmd)
 // 	}
 
 // 	cfg = testConfig("/bin/true")
 // 	cfg.StdoutLogfile = filepath.Join(t.TempDir(), "missing", "stdout.log")
-// 	if _, err := launchCmd(cfg); err == nil {
-// 		t.Fatal("launchCmd() succeeded with an invalid stdout logfile")
+// 	if _, err := buildAndStartCmd(cfg); err == nil {
+// 		t.Fatal("buildAndStartCmd() succeeded with an invalid stdout logfile")
 // 	}
 
 // 	stdoutPath := filepath.Join(t.TempDir(), "stdout.log")
 // 	cfg = testConfig("/bin/true")
 // 	cfg.StdoutLogfile = stdoutPath
 // 	cfg.StderrLogfile = filepath.Join(t.TempDir(), "missing", "stderr.log")
-// 	if _, err := launchCmd(cfg); err == nil {
-// 		t.Fatal("launchCmd() succeeded with an invalid stderr logfile")
+// 	if _, err := buildAndStartCmd(cfg); err == nil {
+// 		t.Fatal("buildAndStartCmd() succeeded with an invalid stderr logfile")
 // 	}
 // 	if _, err := os.Stat(stdoutPath); err != nil {
 // 		t.Errorf("stdout logfile was not opened before stderr failed: %v", err)
 // 	}
 
 // 	cfg = testConfig("/path/that/does/not/exist")
-// 	if _, err := launchCmd(cfg); err == nil {
-// 		t.Fatal("launchCmd() succeeded for a nonexistent executable")
+// 	if _, err := buildAndStartCmd(cfg); err == nil {
+// 		t.Fatal("buildAndStartCmd() succeeded for a nonexistent executable")
 // 	}
 
 // 	cfg = testConfig("/bin/true")
 // 	cfg.Umask = 0o1000
 // 	before := syscall.Umask(0)
 // 	syscall.Umask(before)
-// 	if _, err := launchCmd(cfg); err == nil || !strings.Contains(err.Error(), "invalid umask") {
-// 		t.Errorf("launchCmd(invalid umask) error = %v, want invalid umask error", err)
+// 	if _, err := buildAndStartCmd(cfg); err == nil || !strings.Contains(err.Error(), "invalid umask") {
+// 		t.Errorf("buildAndStartCmd(invalid umask) error = %v, want invalid umask error", err)
 // 	}
 // 	after := syscall.Umask(0)
 // 	syscall.Umask(after)
@@ -277,9 +277,9 @@ package manager
 // 		{command: `/bin/sh -c "exit 7"`, want: 7},
 // 	} {
 // 		t.Run(tt.command, func(t *testing.T) {
-// 			cmd, err := launchCmd(testConfig(tt.command))
+// 			cmd, err := buildAndStartCmd(testConfig(tt.command))
 // 			if err != nil {
-// 				t.Fatalf("launchCmd() error = %v", err)
+// 				t.Fatalf("buildAndStartCmd() error = %v", err)
 // 			}
 // 			got, err := waitCmd(cmd)
 // 			if err != nil {
@@ -389,9 +389,9 @@ package manager
 // }
 
 // func TestWatchCmdIgnoresStaleProcess(t *testing.T) {
-// 	cmd, err := launchCmd(testConfig("/bin/true"))
+// 	cmd, err := buildAndStartCmd(testConfig("/bin/true"))
 // 	if err != nil {
-// 		t.Fatalf("launchCmd() error = %v", err)
+// 		t.Fatalf("buildAndStartCmd() error = %v", err)
 // 	}
 // 	done := make(chan struct{})
 // 	process := &Process{Name: "worker", state: Running, pid: cmd.Process.Pid}
@@ -674,7 +674,7 @@ package manager
 
 // // watchCmd sur un lancement courant (ton test actuel ne couvre que le watcher périmé).
 // func TestWatchCmdUpdatesState(t *testing.T) {
-// 	cmd, err := launchCmd(testConfig(`/bin/sh -c "exit 7"`))
+// 	cmd, err := buildAndStartCmd(testConfig(`/bin/sh -c "exit 7"`))
 // 	if err != nil {
 // 		t.Fatal(err)
 // 	}
