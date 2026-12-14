@@ -25,8 +25,9 @@ type Manager interface {
 }
 
 type manager struct {
-	mutex    sync.Mutex
-	programs map[string]*Program
+	mutex    	sync.Mutex
+	programs 	map[string]*Program
+	processes	map[string]*Process
 }
 
 func New(cfgs []config.ProgramConfig) (Manager, error) {
@@ -49,6 +50,7 @@ func New(cfgs []config.ProgramConfig) (Manager, error) {
 	return m, nil
 }
 
+// accept process_name, program_name:* and program_name:all
 func (m *manager) Start(names []string) error {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -81,7 +83,10 @@ func (m *manager) Status() []ProcessStatus {
 	return all
 }
 
+// accept process_name, program_name:* and program_name:all
 func (m *manager) Stop(names []string) error                { return errors.New("not implemented") }
+
+// accept process_name, program_name:* and program_name:all
 func (m *manager) Restart(names []string) error             { return errors.New("not implemented") }
 func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }
 func (m *manager) Shutdown() error                          { return errors.New("not implemented") }
