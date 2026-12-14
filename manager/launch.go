@@ -52,7 +52,7 @@ func closeLogFile(file *os.File) {
 	}
 }
 
-func launchCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
+func buildAndStartCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 	cmd, err := buildCmd(cfg)
 	if err != nil {
 		return nil, err
@@ -125,12 +125,21 @@ func (p *Process) watchCmd(cmd *exec.Cmd, done chan struct{}) {
 		return
 	}
 	
-	wasStarting := p.state == Starting // TODO startretries : mort pendant STARTING = échec de démarrage,
-	restart := !p.stopRequested && !wasStarting && shouldRestart(p.policy, exitCode, p.Cfg.ExitCodes)
-	
+	wasStarting := p.state == Starting
+	var restart bool
+
+	if p.stopRequested {
+		p.setStateLocked(Stopped)
+	} else if wasStarting && !p.stopRequested {
+		p.handleStartFailureLocked()
+	} else {
+		restart = shouldRestart(p.policy, exitCode, p.Cfg.ExitCodes)
+		p.setStateLocked(Exited)
+	}
+
 	p.exitCode = exitCode
 	p.pid = 0
-	p.setStateLocked(Exited)
+
 	p.mutex.Unlock()
 
 	if restart {
@@ -151,6 +160,7 @@ func (p *Process) promoteToRunning(cmd *exec.Cmd, done chan struct{}, deadline t
 		case <-timer.C:
 			p.mutex.Lock()
 			if p.cmd == cmd && p.state == Starting {
+				p.startRetryCount = 0
 				p.setStateLocked(Running)
 			}
 			p.mutex.Unlock()
