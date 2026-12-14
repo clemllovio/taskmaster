@@ -2,7 +2,7 @@ package manager
 
 import (
 	"os/exec"
-	"fmt"
+	// "fmt"
 	"sync"
 	"time"
 
@@ -14,7 +14,7 @@ type Process struct {
 	Index 			int
 	Cfg   			config.ProgramConfig
 
-	policy   		RestartPolicy
+	policy   		config.RestartPolicy
 	stopRequested	bool
 
 	mutex     		sync.Mutex
@@ -29,10 +29,10 @@ type Process struct {
 func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 	numprocs := max(cfg.NumProcs, 1)
 
-	policy, err := ParseRestartPolicy(cfg.AutoRestart)
-    if err != nil {
-        return nil, fmt.Errorf("program %q: %w", name, err)
-    }
+	// policy, err := ParseRestartPolicy(cfg.AutoRestart)
+    // if err != nil {
+    //     return nil, fmt.Errorf("program %q: %w", name, err)
+    // }
 
 	processes := make([]*Process, 0, numprocs)
 	for i := 0; i < numprocs; i++ {
@@ -40,7 +40,7 @@ func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 			Name:  processName(name, i, numprocs),
 			Index: i,
 			Cfg:   cfg,
-			policy: policy,
+			policy: cfg.AutoRestart,
 			stopRequested: false,
 			state: Stopped,
 		})

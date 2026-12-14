@@ -1,29 +1,29 @@
 package manager
 
 import (
-	"fmt"
+	"taskmaster/config"
 )
 
-type RestartPolicy int
+// type RestartPolicy int
 
-const (
-	RestartNever RestartPolicy = iota
-	RestartAlways
-	RestartUnexpected
-)
+// const (
+// 	RestartNever RestartPolicy = iota
+// 	RestartAlways
+// 	RestartUnexpected
+// )
 
-func ParseRestartPolicy(s string) (RestartPolicy, error) {
-	switch s {
-	case "never":
-		return RestartNever, nil
-	case "always":
-		return RestartAlways, nil
-	case  "unexpected":
-		return RestartUnexpected, nil
-	default:
-		return RestartNever, fmt.Errorf("invalid autorestart value: %q", s)
-	}
-}
+// func ParseRestartPolicy(s RestartPolicy) (RestartPolicy, error) {
+// 	switch s {
+// 	case "never":
+// 		return RestartNever, nil
+// 	case "always":
+// 		return RestartAlways, nil
+// 	case  "unexpected":
+// 		return RestartUnexpected, nil
+// 	default:
+// 		return RestartNever, fmt.Errorf("invalid autorestart value: %q", s)
+// 	}
+// }
 
 func isExpected(exitCode int, expected  []int) bool {
 	for _, c := range expected {
@@ -34,11 +34,11 @@ func isExpected(exitCode int, expected  []int) bool {
 	return false
 }
 
-func shouldRestart(policy RestartPolicy, exitCode int, expected []int) bool {
+func shouldRestart(policy config.RestartPolicy, exitCode int, expected []int) bool {
 	switch policy {
-	case RestartAlways:
+	case config.RestartAlways:
 		return true
-	case RestartUnexpected:
+	case config.RestartUnexpected:
 		return !isExpected(exitCode, expected)
 	default:
 		return false
