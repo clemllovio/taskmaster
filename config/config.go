@@ -37,7 +37,7 @@ type rawProgram struct {
 
 type RestartPolicy string
 type StopSignal string
-
+Restart
 const (
 	RestartAlways RestartPolicy = "always"
 	RestartNever RestartPolicy = "never"
