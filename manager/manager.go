@@ -29,20 +29,20 @@ type manager struct {
 	programs	map[string]*Program
 }
 
-func New(cfgs []config.ProgramConfig) (*manager, error) {
-	manager := manager{programs: make(map[string]*Program, len(cfgs))}
+func New(cfgs []config.ProgramConfig) (Manager, error) {
+	m := &manager{programs: make(map[string]*Program, len(cfgs))}
 
 	for _, cfg := range cfgs {
 		if cfg.Name == "" {
 			return nil, errors.New("program without a name")
 		}
-		if _, exists := manager.programs[cfg.Name]; exists {
+		if _, exists := m.programs[cfg.Name]; exists {
 			return nil, fmt.Errorf("duplicate program name: %q", cfg.Name)
 		}
-		manager.programs[cfg.Name] = newProgram(cfg.Name, cfg)
+		m.programs[cfg.Name] = newProgram(cfg.Name, cfg)
 	}
 
-	return &manager, nil
+	return m, nil
 }
 
 func (m *manager) Start(names []string) error {
