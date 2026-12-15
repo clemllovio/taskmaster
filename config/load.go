@@ -7,7 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
-	// "os"
+	"os"
 	"go.yaml.in/yaml/v3"
 	// "golang.org/x/tools/go/analysis/passes/nilfunc"
 )
@@ -45,12 +45,14 @@ func Parse(data []byte) ([]ProgramConfig, error) {
 }
 
 func Load(path string) ([]ProgramConfig, error) {
-
-	// if b, err := os.ReadFile(path); err != nil {
-	// 	if err != nil {
-	// 		return nil, errors.New("")
-	// 	}
-	// }
 	
-	return nil, errors.New("not implemented")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	c, err := Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: \n%w", path, err)
+	}
+	return c, nil
 }

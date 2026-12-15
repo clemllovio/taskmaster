@@ -3,6 +3,7 @@
 #
 
 taskmaster
+taskmaster.log
 
 # Binaries for programs and plugins
 *.exe
