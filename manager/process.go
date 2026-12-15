@@ -1,11 +1,13 @@
 package manager
 
 import (
+	"os"
 	"os/exec"
 	"sync"
 	"time"
 	"errors"
 	"syscall"
+	"fmt"
 
 	"taskmaster/config"
 )
@@ -99,14 +101,49 @@ func (p *Process) Status() ProcessStatus {
 
 
 func (p *Process) Stop() error  {
-	// p.mutex.Lock()
-	// defer p.mutex.Unlock()
+	p.mutex.Lock()
 
-	// switch p.state {
-	// case Stopped, Exited, Fatal:
-	// 	return errNotRunning
-	// case Backoff:
-	// 	p.setStateLocked(Stopped)
-	// }
+	switch p.state {
+	case Stopped, Exited, Fatal:
+		p.mutex.Unlock()
+		return errNotRunning
+	case Backoff:
+		p.cancelBackoffLocked()
+		p.setStateLocked(Stopped)
+		p.mutex.Unlock()
+		return nil
+	case Stopping:
+		done := p.done
+		p.mutex.Unlock()
+		<-done
+		return nil
+	}
+
+	p.setStateLocked(Stopping)
+	p.stopRequested = true
+
+	done := p.done
+	sig := p.stopSignal
+	cmdProcess := p.cmd.Process
+
+	p.mutex.Unlock()
+
+	if err := cmdProcess.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return fmt.Errorf("%s: %w", p.Name, err)
+	}
+
+	timer := time.NewTimer(time.Duration(p.Cfg.StopWaitSecs)*time.Second)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C :
+		if err := cmdProcess.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return fmt.Errorf("%s: %w", p.Name, err)
+		}
+		<-done
+		return nil
+	case <-done :
+		return nil
+	}
 	return errors.New("not implemented") 
 }

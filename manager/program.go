@@ -48,5 +48,14 @@ func (p *Program) Status() []ProcessStatus {
 	return statuses
 }
 
+func (p *Program) Stop() error {
+	var errs []error
 
-func (p *Program) Stop() error  { return errors.New("not implemented") }
+	for _, proc := range p.Processes {
+		if err := proc.Stop(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", proc.Name, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}

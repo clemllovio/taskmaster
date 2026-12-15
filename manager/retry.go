@@ -42,3 +42,10 @@ func (p *Process) backoff(cancel chan struct{}, delay time.Duration) {
 		return
 	}
 }
+
+func (p *Process) cancelBackoffLocked() {
+	if p.backoffCancel != nil {
+		close(p.backoffCancel)
+		p.backoffCancel = nil
+	}
+}

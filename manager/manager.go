@@ -109,7 +109,7 @@ func (m *manager) Stop(names []string) error {
     for i, t := range targets {
         wg.Go(func() {
 			err := t.process.Stop()
-			if errors.Is(err, ErrNotRunning) && !t.explicit {
+			if errors.Is(err, errNotRunning) && !t.explicit {
 				err = nil
 			}
 			stopErrs[i] = err
