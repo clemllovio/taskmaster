@@ -91,9 +91,11 @@ func TestAttemptStartLocked(t *testing.T) {
 		}
 
 		lifecycleWaitState(t, process, Running, time.Second)
+		process.mutex.Lock()
 		if process.pid <= 0 {
 			t.Errorf("attemptStartLocked() PID = %d; want a positive PID", process.pid)
 		}
+		process.mutex.Unlock()
 	})
 
 	t.Run("enters fatal state after start build failure", func(t *testing.T) {

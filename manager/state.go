@@ -28,18 +28,17 @@ func canTransition(current, next State) bool {
 
     case Starting:
         return next == Running || next == Backoff || next == Fatal ||
-            next == Stopping || next == Stopped || next == Exited
+            next == Stopping
 
     case Running:
-        return next == Stopping || next == Stopped || next == Exited
+        return next == Stopping || next == Exited
 
     case Backoff:
-        return next == Starting || next == Backoff || next == Fatal ||
-            next == Stopping || next == Stopped
+        return next == Starting || next == Fatal || next == Stopped
 
     case Stopping:
-        return next == Stopped || next == Exited
-
+        return next == Stopped
+    
 	case Exited:
         return next == Starting || next == Backoff || next == Fatal
 

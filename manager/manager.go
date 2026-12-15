@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"strings"
 
 	"taskmaster/config"
 )
@@ -51,23 +52,38 @@ func New(cfgs []config.ProgramConfig) (Manager, error) {
 }
 
 // accept process_name, program_name:* and program_name:all
-func (m *manager) Start(names []string) error {
-	m.mutex.Lock()
+func (m *manager) Start(names []string) error { 
+    m.mutex.Lock()
 	defer m.mutex.Unlock()
 
 	var errs []error
-	for _, name := range names {
-		prog, ok := m.programs[name]
-		if !ok {
-			errs = append(errs, fmt.Errorf("unknown program: %q", name))
-			continue
-		}
-		if err := prog.Start(); err != nil {
-			errs = append(errs, err)
-		}
-	}
+    for _, name := range names {
+        if strings.HasSuffix(name, ":*") {
+            progName := strings.TrimSuffix(name, ":*")
+            prog, ok := m.programs[progName]
+            if !ok {
+                errs = append(errs, fmt.Errorf("unknown program: %q", progName))
+                continue
+            }
+			if err := prog.Start(); err != nil {
+				errs = append(errs, err)
+			}
+            continue
+        }
 
-	return errors.Join(errs...)
+        
+        process, ok := m.processes[name]
+        if !ok {
+            errs = append(errs, fmt.Errorf("unknown process: %q", name))
+            continue
+        }
+        
+        if err := process.Start(); err != nil {
+				errs = append(errs, err)
+		}
+    }
+
+    return errors.Join(errs...)
 }
 
 func (m *manager) Status() []ProcessStatus {
@@ -84,7 +100,26 @@ func (m *manager) Status() []ProcessStatus {
 }
 
 // accept process_name, program_name:* and program_name:all
-func (m *manager) Stop(names []string) error                { return errors.New("not implemented") }
+func (m *manager) Stop(names []string) error { 
+    targets, errs := m.getTargets(names) 
+
+	stopErrs := make([]error, len(targets))
+
+	var wg sync.WaitGroup
+    for i, t := range targets {
+        wg.Go(func() {
+			err := t.process.Stop()
+			if errors.Is(err, ErrNotRunning) && !t.explicit {
+				err = nil
+			}
+			stopErrs[i] = err
+        })
+    }
+
+    wg.Wait()
+
+    return errors.Join(append(errs, stopErrs...)...)
+}
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Restart(names []string) error             { return errors.New("not implemented") }

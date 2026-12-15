@@ -69,7 +69,7 @@ func (p *Process) watchCmd(cmd *exec.Cmd, done chan struct{}) {
 
 	if p.stopRequested {
 		p.setStateLocked(Stopped)
-	} else if wasStarting && !p.stopRequested {
+	} else if wasStarting {
 		p.handleStartFailureLocked()
 	} else {
 		restart = shouldRestart(p.policy, exitCode, p.Cfg.ExitCodes)

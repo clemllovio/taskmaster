@@ -4,6 +4,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+	"errors"
+	"syscall"
 
 	"taskmaster/config"
 )
@@ -25,10 +27,22 @@ type Process struct {
 	done      			chan struct{}
 	startRetryCount 	int
 	backoffCancel		chan struct{}
+	stopSignal			syscall.Signal
+}
+
+var stopSignals = map[config.StopSignal]syscall.Signal{
+	config.SigTerm: syscall.SIGTERM,
+	config.SigInt:  syscall.SIGINT,
+	config.SigQuit: syscall.SIGQUIT,
+	config.SigKill: syscall.SIGKILL,
+	config.SigUsr1: syscall.SIGUSR1,
+	config.SigUsr2: syscall.SIGUSR2,
+	config.SigHup:  syscall.SIGHUP,
 }
 
 func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 	numprocs := max(cfg.NumProcs, 1)
+	sig := stopSignals[cfg.StopSignal]
 
 	processes := make([]*Process, 0, numprocs)
 	for i := 0; i < numprocs; i++ {
@@ -40,6 +54,7 @@ func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 			stopRequested: false,
 			state: Stopped,
 			startRetryCount: 0,
+			stopSignal: sig,
 		})
 	}
 
@@ -80,4 +95,18 @@ func (p *Process) Status() ProcessStatus {
 		PID:    p.pid,
 		Uptime: uptime,
 	}
+}
+
+
+func (p *Process) Stop() error  {
+	// p.mutex.Lock()
+	// defer p.mutex.Unlock()
+
+	// switch p.state {
+	// case Stopped, Exited, Fatal:
+	// 	return errNotRunning
+	// case Backoff:
+	// 	p.setStateLocked(Stopped)
+	// }
+	return errors.New("not implemented") 
 }

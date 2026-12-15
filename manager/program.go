@@ -47,3 +47,6 @@ func (p *Program) Status() []ProcessStatus {
 
 	return statuses
 }
+
+
+func (p *Program) Stop() error  { return errors.New("not implemented") }
