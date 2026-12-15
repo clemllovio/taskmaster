@@ -48,11 +48,11 @@ func Load(path string) ([]ProgramConfig, error) {
 	
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)	
+		return nil, fmt.Errorf("load config: %w", err)
 	}
 	c, err := Parse(b)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: \n%w", path, err)
 	}
 	return c, nil
 }
