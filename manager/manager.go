@@ -10,12 +10,6 @@ import (
 	"taskmaster/config"
 )
 
-var (
-	ErrUnknownProgram = errors.New("unknown program")
-	ErrAlreadyRunning = errors.New("already running")
-	ErrNotRunning     = errors.New("not running")
-)
-
 type Manager interface {
 	Status() []ProcessStatus
 	Start(names []string) error
@@ -23,6 +17,7 @@ type Manager interface {
 	Restart(names []string) error
 	Reload(configs []config.ProgramConfig) error
 	Shutdown() error
+	AutoStart() error
 }
 
 type manager struct {
@@ -32,16 +27,22 @@ type manager struct {
 }
 
 func New(cfgs []config.ProgramConfig) (Manager, error) {
-	m := &manager{programs: make(map[string]*Program, len(cfgs))}
+	m := &manager{programs: make(map[string]*Program, len(cfgs)), processes: make(map[string]*Process, len(cfgs))}
 
 	for _, cfg := range cfgs {
 		prog, err := newProgram(cfg.Name, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("program %q: %w", cfg.Name, err)
 		}
+
 		m.programs[cfg.Name] = prog
+
+		for _, process := range prog.Processes {
+            m.processes[process.Name] = process
+        }
 	}
 
+	// ordonner les maps
 	return m, nil
 }
 
@@ -117,5 +118,6 @@ func (m *manager) Stop(names []string) error {
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Restart(names []string) error             { return errors.New("not implemented") }
+//Penser a reordonner les map pour le reload
 func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }
 func (m *manager) Shutdown() error                          { return errors.New("not implemented") }

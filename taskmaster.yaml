@@ -1,6 +1,6 @@
 programs:
-  nginx:
-    cmd: "/usr/local/bin/nginx -c /etc/nginx/test.conf"
+  sleeper:
+    cmd: "/bin/sleep 300"
     numprocs: 1
     umask: 022
     workingdir: /tmp
@@ -8,16 +8,33 @@ programs:
     autorestart: unexpected
     exitcodes:
       - 0
-      - 2
     startretries: 3
-    startsecs: 5
+    startsecs: 3
     stopsignal: TERM
-    stopwaitsecs: 10
-    stdout_logfile: /tmp/nginx.stdout
-    stderr_logfile: /tmp/nginx.stderr
+    stopwaitsecs: 5
+    stdout_logfile: /tmp/sleeper.stdout
+    stderr_logfile: /tmp/sleeper.stderr
+
+  workers:
+    cmd: "/bin/sleep 600"
+    numprocs: 3
+    umask: 077
+    workingdir: /tmp
+    autostart: true
+    autorestart: always
+    exitcodes:
+      - 0
+    startretries: 2
+    startsecs: 2
+    stopsignal: INT
+    stopwaitsecs: 5
+    stdout_logfile: /dev/null
+    stderr_logfile: /dev/null
     env:
       STARTED_BY: taskmaster
       ANSWER: "42"
 
-  vogsphere:
-    cmd: "/usr/local/bin/vogsphere-worker --no-prefork"
+  manual:
+    cmd: "/bin/sleep 300"
+    numprocs: 1
+    autostart: false

@@ -42,6 +42,10 @@ func main() {
 	if err != nil {
 		log.Error("manager: %v", err)
 	}
+	err = mgr.AutoStart()
+	if err != nil {
+		log.Error("manager: %v", err)
+	}
 	sh := shell.New(mgr, os.Stdin, os.Stdout)
 	err = sh.Run()
 	if err != nil {
