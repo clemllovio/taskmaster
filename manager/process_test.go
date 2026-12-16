@@ -176,8 +176,8 @@ func TestProcessStopNotRunning(t *testing.T) {
 			}
 
 			err := p.Stop()
-			if !errors.Is(err, errNotRunning) {
-				t.Errorf("Stop() error = %v; want %v", err, errNotRunning)
+			if !errors.Is(err, ErrNotRunning) {
+				t.Errorf("Stop() error = %v; want %v", err, ErrNotRunning)
 			}
 		})
 	}

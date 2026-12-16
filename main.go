@@ -41,6 +41,7 @@ func main() {
 	mgr, err := manager.New(cfgs)
 	if err != nil {
 		log.Error("manager: %v", err)
+		os.Exit(1)
 	}
 	sh := shell.New(mgr, os.Stdin, os.Stdout)
 	err = sh.Run()

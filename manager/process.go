@@ -106,7 +106,7 @@ func (p *Process) Stop() error  {
 	switch p.state {
 	case Stopped, Exited, Fatal:
 		p.mutex.Unlock()
-		return errNotRunning
+		return ErrNotRunning
 	case Backoff:
 		p.cancelBackoffLocked()
 		p.setStateLocked(Stopped)

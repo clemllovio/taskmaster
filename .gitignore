@@ -5,6 +5,9 @@
 taskmaster
 taskmaster.log
 
+# YAML files
+dev.yaml
+
 # Binaries for programs and plugins
 *.exe
 *.exe~

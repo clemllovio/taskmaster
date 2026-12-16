@@ -10,11 +10,6 @@ import (
 	"taskmaster/config"
 )
 
-var (
-	ErrUnknownProgram = errors.New("unknown program")
-	ErrAlreadyRunning = errors.New("already running")
-	ErrNotRunning     = errors.New("not running")
-)
 
 type Manager interface {
 	Status() []ProcessStatus
@@ -103,7 +98,7 @@ func (m *manager) Stop(names []string) error {
     for i, t := range targets {
         wg.Go(func() {
 			err := t.process.Stop()
-			if errors.Is(err, errNotRunning) && !t.explicit {
+			if errors.Is(err, ErrNotRunning) && !t.explicit {
 				err = nil
 			}
 			stopErrs[i] = err
