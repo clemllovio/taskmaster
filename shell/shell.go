@@ -33,7 +33,11 @@ func New(mgr manager.Manager, in io.Reader, out io.Writer) *Shell {
 	s.commands = map[string]command{
 		"status": {help: "show the state of all processes", run: s.cmdStatus},
 		"help":   {help: "list the available commands", run: s.cmdHelp},
-		"exit":   {help: "quit taskmaster", run: s.cmdExit}}
+		"exit":   {help: "quit taskmaster", run: s.cmdExit},
+		"start":  {help: "start a program or process", run: s.cmdStart},
+		"stop":	  {help: "stop a program or process", run: s.cmdStop},
+		// "reload": {help: "reload changed configs", run: s.cmdRestart}
+		"restart":{help: "restart a program or process", run: s.cmdRestart}}	
 	return s
 }
 
@@ -110,4 +114,78 @@ func (s *Shell) cmdExit(args []string) error   {
 	}
 
 	return errExit
+}
+
+func (s *Shell) resolveNames(cmd string, args []string) ([]string, error) {
+	var names []string
+	if len(args) == 0 {
+		return nil, fmt.Errorf("usage: %s <name>... | <program>:* | all", cmd)
+	}
+	
+	if slices.Contains(args, "all") {
+		processes := s.mgr.Status()
+		for _, proc := range processes {
+			names = append(names, proc.Name)
+		}
+		return names, nil
+	}
+	
+	seen := make(map[string]bool)
+	for _, arg := range args {
+		if !seen[arg] {
+			seen[arg] = true
+			names = append(names, arg)
+		} 
+	}
+	return names, nil
+}
+
+func (s *Shell) apply(names []string, action func([]string) error, okMsg string) {
+	for _, name := range names {
+		if err := action([]string{name}); err != nil {
+			fmt.Fprintf(s.out, "%s: ERROR (%s)\n", name, describe(err))
+		} else {
+			fmt.Fprintf(s.out, "%s: %s\n", name, okMsg)
+		}
+	}
+}
+
+func describe(err error) string {
+	switch {
+		case errors.Is(err, manager.ErrAlreadyRunning) :
+			return "already started"
+		case errors.Is(err, manager.ErrNotRunning) :
+			return "not running"
+		case errors.Is(err, manager.ErrUnknownProgram) :
+			return "no such process"
+		default :
+			return err.Error()
+	}
+}
+
+func (s *Shell) cmdStart(args []string) error   {
+	cmds, err := s.resolveNames("start", args)
+	if err != nil {
+		return err
+	}
+	s.apply(cmds, s.mgr.Start, "started")
+	return nil
+}
+
+func (s *Shell) cmdRestart(args []string) error   {
+	cmds, err := s.resolveNames("restart", args)
+	if err != nil {
+		return err
+	}
+	s.apply(cmds, s.mgr.Restart, "restarted")
+	return nil
+}
+
+func (s *Shell) cmdStop(args []string) error   {
+	cmds, err := s.resolveNames("stop", args)
+	if err != nil {
+		return err
+	}
+	s.apply(cmds, s.mgr.Stop, "stopped")
+	return nil
 }
