@@ -38,7 +38,11 @@ func main() {
 	log.Info("configuration loaded from %s: %d program(s)", path, len(cfgs))
 
 	// 3. le shell
-	sh := shell.New(manager.NewMock(), os.Stdin, os.Stdout)
+	mgr, err := manager.New(cfgs)
+	if err != nil {
+		log.Error("manager: %v", err)
+	}
+	sh := shell.New(mgr, os.Stdin, os.Stdout)
 	err = sh.Run()
 	if err != nil {
 		log.Error("shell: %v", err)
