@@ -112,7 +112,6 @@ func (m *manager) Stop(names []string) error {
         wg.Go(func() {
 			err := t.process.Stop()
 			if errors.Is(err, ErrNotRunning) && !t.explicit {
-			if errors.Is(err, ErrNotRunning) && !t.explicit {
 				err = nil
 			}
 			stopErrs[i] = err
@@ -162,8 +161,30 @@ func (m *manager) Shutdown() error {
 	return errors.Join(errs...)
 }
 
-// accept process_name, program_name:* and program_name:all
-func (m *manager) Restart(names []string) error             { return errors.New("not implemented") }
+func (m *manager) Restart(names []string) error {
+    m.mutex.Lock()
+	if m.shuttingDown {
+		m.mutex.Unlock()
+		return errors.New("taskmaster shutting down")
+	}
+	m.mutex.Unlock()
+	
+	targets, errs := m.getTargets(names)
+	
+	var wg sync.WaitGroup
+
+	erro := make([]error, len(targets))
+	for index, targ := range targets {
+		wg.Go(func(){
+			if err := targ.process.Stop(); err != nil {
+				if err != ErrNotRunning {erro[index] = err; return}}
+			if err := targ.process.Start(); err != nil {erro[index] = err}
+		})
+	}
+	wg.Wait()
+	errs = append(errs, erro...)
+    return errors.Join(errs...)
+}
 
 //Penser a reordonner les map pour le reload
 func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }

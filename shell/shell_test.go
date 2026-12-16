@@ -60,6 +60,7 @@ func (f *fakeManager) Stop(names []string) error                   { return f.re
 func (f *fakeManager) Restart(names []string) error                { return f.record("Restart", names) }
 func (f *fakeManager) Reload(configs []config.ProgramConfig) error { return nil }
 func (f *fakeManager) Shutdown() error                             { return nil }
+func (f *fakeManager) AutoStart() error                            { return nil }
 
 // calledNames renvoie, à plat, tous les noms reçus par le manager.
 func (f *fakeManager) calledNames() []string {
