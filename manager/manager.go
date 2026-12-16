@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"taskmaster/config"
+	"taskmaster/logger"
 )
 
 type Manager interface {
@@ -21,13 +22,19 @@ type Manager interface {
 }
 
 type manager struct {
-	mutex    	sync.Mutex
-	programs 	map[string]*Program
-	processes	map[string]*Process
+	mutex    		sync.Mutex
+	programs 		map[string]*Program
+	processes		map[string]*Process
+	shuttingDown	bool
+	log          *logger.Logger
 }
 
-func New(cfgs []config.ProgramConfig) (Manager, error) {
-	m := &manager{programs: make(map[string]*Program, len(cfgs)), processes: make(map[string]*Process, len(cfgs))}
+func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
+	m := &manager{
+		programs: make(map[string]*Program, len(cfgs)), 
+		processes: make(map[string]*Process, len(cfgs)),
+		log:       log,
+	}
 
 	for _, cfg := range cfgs {
 		prog, err := newProgram(cfg.Name, cfg)
@@ -104,7 +111,7 @@ func (m *manager) Stop(names []string) error {
     for i, t := range targets {
         wg.Go(func() {
 			err := t.process.Stop()
-			if errors.Is(err, errNotRunning) && !t.explicit {
+			if errors.Is(err, ErrNotRunning) && !t.explicit {
 				err = nil
 			}
 			stopErrs[i] = err
@@ -116,8 +123,46 @@ func (m *manager) Stop(names []string) error {
     return errors.Join(append(errs, stopErrs...)...)
 }
 
+func (m *manager) Shutdown() error { 
+	m.mutex.Lock()
+	
+	if m.shuttingDown {
+        m.mutex.Unlock()
+        return nil
+    }
+    m.shuttingDown = true
+
+    names := make([]string, 0, len(m.programs))
+    for name := range m.programs {
+        names = append(names, name)
+    }
+    sort.Strings(names)
+
+    programs := make([]*Program, len(names))
+    for i, name := range names {
+        programs[i] = m.programs[name]
+    }
+	
+	m.mutex.Unlock()
+
+	m.log.Info("shutdown: stopping %d program(s)", len(programs))
+
+	errs := make([]error, len(programs))
+	var wg sync.WaitGroup
+	for i, prog := range programs {
+		wg.Go (func() {
+			if err := prog.Stop(); err != nil {
+				errs[i] = fmt.Errorf("shutdown %s: %w", names[i], err)
+			}
+		})
+	}
+	wg.Wait()
+	
+	return errors.Join(errs...)
+}
+
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Restart(names []string) error             { return errors.New("not implemented") }
+
 //Penser a reordonner les map pour le reload
 func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }
-func (m *manager) Shutdown() error                          { return errors.New("not implemented") }

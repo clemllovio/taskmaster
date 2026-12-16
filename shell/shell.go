@@ -108,5 +108,6 @@ func (s *Shell) cmdExit(args []string) error   {
 	if len(args) != 0 {
 		return errors.New("usage: exit")
 	}
+
 	return errExit
 }

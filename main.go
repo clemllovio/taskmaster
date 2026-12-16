@@ -38,19 +38,27 @@ func main() {
 	log.Info("configuration loaded from %s: %d program(s)", path, len(cfgs))
 
 	// 3. le shell
-	mgr, err := manager.New(cfgs)
+	mgr, err := manager.New(cfgs, log)
 	if err != nil {
 		log.Error("manager: %v", err)
+		log.Close()
+		os.Exit(1)
 	}
-	err = mgr.AutoStart()
-	if err != nil {
+
+	if err := mgr.AutoStart(); err != nil  {
 		log.Error("manager: %v", err)
 	}
+
 	sh := shell.New(mgr, os.Stdin, os.Stdout)
 	err = sh.Run()
 	if err != nil {
 		log.Error("shell: %v", err)
 	}
+	
+	if err := mgr.Shutdown(); err != nil {
+		log.Error("shutdown: %v", err)
+	}
+
 	log.Info("taskmaster stopped")
 	log.Close()
 	if err != nil {
