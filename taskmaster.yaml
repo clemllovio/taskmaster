@@ -34,7 +34,7 @@ programs:
       STARTED_BY: taskmaster
       ANSWER: "42"
 
-  manual:
-    cmd: "/bin/sleep 300"
-    numprocs: 1
-    autostart: false
+  # manual:
+  #   cmd: "/bin/sleep 300"
+  #   numprocs: 1
+  #   autostart: false

@@ -20,6 +20,10 @@ func buildCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 
 	cmd := exec.Command(prog, args...)
 
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid: true,
+	}
+	
 	if cfg.WorkingDir != "" {
 		cmd.Dir = cfg.WorkingDir
 	}

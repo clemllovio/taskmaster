@@ -26,14 +26,17 @@ type manager struct {
 	programs 		map[string]*Program
 	processes		map[string]*Process
 	shuttingDown	bool
-	log          *logger.Logger
+	log          	*logger.Logger
+	shutdownErr  error
+	done			chan struct{}
 }
 
 func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
 	m := &manager{
-		programs: make(map[string]*Program, len(cfgs)), 
-		processes: make(map[string]*Process, len(cfgs)),
-		log:       log,
+		programs:	make(map[string]*Program, len(cfgs)), 
+		processes: 	make(map[string]*Process, len(cfgs)),
+		log:       	log,
+		done: 		make(chan struct{}),
 	}
 
 	for _, cfg := range cfgs {
@@ -112,7 +115,6 @@ func (m *manager) Stop(names []string) error {
         wg.Go(func() {
 			err := t.process.Stop()
 			if errors.Is(err, ErrNotRunning) && !t.explicit {
-			if errors.Is(err, ErrNotRunning) && !t.explicit {
 				err = nil
 			}
 			stopErrs[i] = err
@@ -129,7 +131,8 @@ func (m *manager) Shutdown() error {
 	
 	if m.shuttingDown {
         m.mutex.Unlock()
-        return nil
+		<-m.done
+        return m.shutdownErr
     }
     m.shuttingDown = true
 
@@ -158,8 +161,12 @@ func (m *manager) Shutdown() error {
 		})
 	}
 	wg.Wait()
+
+	err := errors.Join(errs...)
+	m.shutdownErr = err
 	
-	return errors.Join(errs...)
+	close(m.done)
+	return err
 }
 
 // accept process_name, program_name:* and program_name:all
