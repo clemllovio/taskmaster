@@ -3,22 +3,49 @@ package main
 import (
 	"fmt"
 	"os"
-	"time"
+	"strings"
+	// "time"
 
 	"taskmaster/config"
 	"taskmaster/manager"
+	"taskmaster/shell"
+	"taskmaster/logger"
 )
 
 func main() {
-	cfgs := []config.ProgramConfig{
-		{Name: "A", Cmd: "sleep 1", AutoRestart: "always", ExitCodes: []int{0}, StartSecs: 0, NumProcs: 1},
-		{Name: "B", Cmd: "false", AutoRestart: "unexpected", ExitCodes: []int{0}, StartSecs: 0, NumProcs: 1},
-		{Name: "C", Cmd: "false", AutoRestart: "unexpected", ExitCodes: []int{1}, StartSecs: 0, NumProcs: 1},
-		{Name: "D", Cmd: "true", AutoRestart: "never", ExitCodes: []int{0}, StartSecs: 0, NumProcs: 1},
+	path := "taskmaster.yaml"
+	if len(os.Args) > 1 {
+		path = os.Args[1]
 	}
 
-	if err := manager.Demo(cfgs, 8*time.Second); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+	// 1. le logger, en premier
+	log, err := logger.Open("taskmaster.log", logger.Info)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "taskmaster:", err)
+		os.Exit(1)
+	}
+	log.Info("taskmaster started")
+
+	// 2. la config
+	cfgs, err := config.Load(path)
+	if err != nil {
+		log.Error("%v", err)
+		log.Close()                      // os.Exit ne lance pas les defer
+		msg := strings.ReplaceAll(err.Error(), "\n", "\n  ")
+		fmt.Fprintln(os.Stderr, "taskmaster:", msg)
+		os.Exit(1)
+	}
+	log.Info("configuration loaded from %s: %d program(s)", path, len(cfgs))
+
+	// 3. le shell
+	sh := shell.New(manager.NewMock(), os.Stdin, os.Stdout)
+	err = sh.Run()
+	if err != nil {
+		log.Error("shell: %v", err)
+	}
+	log.Info("taskmaster stopped")
+	log.Close()
+	if err != nil {
 		os.Exit(1)
 	}
 }
