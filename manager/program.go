@@ -30,7 +30,7 @@ func (p *Program) Start() error {
 	var errs []error
 
 	for _, proc := range p.Processes {
-		if err := proc.Start(); err != nil {
+		if err := proc.Start(); err != nil && !errors.Is(err, ErrAlreadyRunning){
 			errs = append(errs, fmt.Errorf("%s: %w", proc.Name, err))
 		}
 	}

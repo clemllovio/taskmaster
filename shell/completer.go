@@ -94,7 +94,8 @@ func (c *Completer)Do(line []rune, pos int) (newLine [][]rune, length int) {
 	n := len([]rune(current))
 	suffixes := make([][]rune, 0, len(candidates))
 	for _, cand := range candidates {
-		suffixes = append(suffixes, []rune(cand)[n:])
+		suffix := append([]rune(cand)[n:], ' ')
+		suffixes = append(suffixes, suffix)
 	}
 	return suffixes, n
 }

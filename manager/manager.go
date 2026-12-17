@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sort"
 	"sync"
-	"strings"
 
 	"taskmaster/config"
 	"taskmaster/logger"
@@ -58,34 +57,23 @@ func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Start(names []string) error { 
-    m.mutex.Lock()
-	defer m.mutex.Unlock()
+	m.mutex.Lock()
+    if m.shuttingDown {
+        m.mutex.Unlock()
+        return errors.New("taskmaster shutting down")
+    }
+    m.mutex.Unlock()
 
-	var errs []error
-    for _, name := range names {
-        if strings.HasSuffix(name, ":*") {
-            progName := strings.TrimSuffix(name, ":*")
-            prog, ok := m.programs[progName]
-            if !ok {
-                errs = append(errs, fmt.Errorf("unknown program: %q", progName))
-                continue
-            }
-			if err := prog.Start(); err != nil {
-				errs = append(errs, err)
-			}
+    targets, errs := m.getTargets(names) 
+
+    for _, t := range targets {
+		err := t.process.Start()
+        if errors.Is(err, ErrAlreadyRunning) && !t.explicit {
             continue
         }
-
-        
-        process, ok := m.processes[name]
-        if !ok {
-            errs = append(errs, fmt.Errorf("unknown process: %q", name))
-            continue
+        if err != nil {
+            errs = append(errs, err)
         }
-        
-        if err := process.Start(); err != nil {
-				errs = append(errs, err)
-		}
     }
 
     return errors.Join(errs...)

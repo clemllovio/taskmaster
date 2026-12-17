@@ -68,7 +68,7 @@ func (p *Process) Start() error {
 	defer p.mutex.Unlock()
 	
 	if p.state == Running || p.state == Starting || p.state == Backoff || p.state == Stopping {
-		return nil
+		return ErrAlreadyRunning
 	}
 
 	p.startRetryCount = 0
