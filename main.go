@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
-	// "time"
+	"os/signal"
+	"syscall"
+	
 
 	"taskmaster/config"
 	"taskmaster/manager"
@@ -45,6 +46,24 @@ func main() {
 		log.Close()
 		os.Exit(1)
 	}
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	
+	go func() {
+		sig := <-sigChan
+		log.Info("signal received: %v", sig)
+		
+		exitCode := 0
+		if err := mgr.Shutdown(); err != nil {
+			log.Error("shutdown: %v", err)
+			exitCode = 1
+		}
+		log.Info("taskmaster stopped")
+    	log.Close()
+		os.Exit(exitCode)
+	}()
+
 
 	if err := mgr.AutoStart(); err != nil  {
 		log.Error("manager: %v", err)
