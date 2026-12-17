@@ -46,7 +46,7 @@ func New(out io.Writer, min Level) *Logger {
 }
 
 func (l *Logger) log(level Level, format string, args ...any) {
-	if level < l.min {
+	if l == nil || level < l.min {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)

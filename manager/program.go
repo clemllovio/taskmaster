@@ -5,16 +5,18 @@ import (
 	"fmt"
 
 	"taskmaster/config"
+	"taskmaster/logger"
 )
 
 type Program struct {
 	Name      string
 	Cfg       config.ProgramConfig
 	Processes []*Process
+	log        *logger.Logger
 }
 
-func newProgram(name string, cfg config.ProgramConfig) (*Program, error) {
-	processes, err := newProcesses(name, cfg)
+func newProgram(name string, cfg config.ProgramConfig, log *logger.Logger) (*Program, error) {
+	processes, err := newProcesses(name, cfg, log)
 	if err != nil {
 		return nil, fmt.Errorf("program %q: %w", name, err)
 	}
@@ -23,6 +25,7 @@ func newProgram(name string, cfg config.ProgramConfig) (*Program, error) {
 		Name:      name,
 		Cfg:       cfg,
 		Processes: processes,
+		log:	   log,
 	}, nil
 }
 
@@ -52,7 +55,7 @@ func (p *Program) Stop() error {
 	var errs []error
 
 	for _, proc := range p.Processes {
-		if err := proc.Stop(); err != nil {
+		if err := proc.Stop(); err != nil && !errors.Is(err, ErrNotRunning) {
 			errs = append(errs, fmt.Errorf("%s: %w", proc.Name, err))
 		}
 	}

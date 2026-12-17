@@ -47,7 +47,7 @@ func (m *manager) getTargets(names[] string) ([]target, []error) {
 			progName := strings.TrimSuffix(name, ":*")
             prog, ok := m.programs[progName]
 			if !ok {
-                errs = append(errs, fmt.Errorf("no such program: %q", progName))
+                errs = append(errs, fmt.Errorf("%w: %q", ErrNoSuchProgram, progName))
                 continue
             }
 			for _, process := range prog.Processes {
@@ -56,7 +56,7 @@ func (m *manager) getTargets(names[] string) ([]target, []error) {
 		default:
 			process, ok := m.processes[name]
 			if !ok {
-            	errs = append(errs, fmt.Errorf("no such process: %q", name))
+            	errs = append(errs, fmt.Errorf("%w: %q", ErrNoSuchProcess, name))
             	continue
         	}
 			add(process, true)

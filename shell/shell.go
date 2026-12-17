@@ -171,6 +171,8 @@ func describe(err error) string {
 		case errors.Is(err, manager.ErrNotRunning) :
 			return "not running"
 		case errors.Is(err, manager.ErrUnknownProgram) :
+			return "no such program"
+		case errors.Is(err, manager.ErrNoSuchProcess):
 			return "no such process"
 		default :
 			return err.Error()

@@ -39,9 +39,9 @@ func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
 	}
 
 	for _, cfg := range cfgs {
-		prog, err := newProgram(cfg.Name, cfg)
+		prog, err := newProgram(cfg.Name, cfg, log)
 		if err != nil {
-			return nil, fmt.Errorf("program %q: %w", cfg.Name, err)
+			return nil, err
 		}
 
 		m.programs[cfg.Name] = prog
@@ -72,7 +72,7 @@ func (m *manager) Start(names []string) error {
             continue
         }
         if err != nil {
-            errs = append(errs, err)
+            errs = append(errs, fmt.Errorf("%s: %w", t.process.Name, err))
         }
     }
 
@@ -104,6 +104,9 @@ func (m *manager) Stop(names []string) error {
 			err := t.process.Stop()
 			if errors.Is(err, ErrNotRunning) && !t.explicit {
 				err = nil
+			}
+			if err != nil {
+				err = fmt.Errorf("%s: %w", t.process.Name, err)
 			}
 			stopErrs[i] = err
         })
@@ -172,9 +175,9 @@ func (m *manager) Restart(names []string) error {
 	erro := make([]error, len(targets))
 	for index, targ := range targets {
 		wg.Go(func(){
-			if err := targ.process.Stop(); err != nil {
-				if err != ErrNotRunning {erro[index] = err; return}}
-			if err := targ.process.Start(); err != nil {erro[index] = err}
+			if err := targ.process.Stop(); err != nil && !errors.Is(err, ErrNotRunning) {
+				if err != ErrNotRunning {erro[index] = fmt.Errorf("%s: %w", targ.process.Name, err); return}}
+			if err := targ.process.Start(); err != nil {erro[index] = fmt.Errorf("%s: %w", targ.process.Name, err)}
 		})
 	}
 	wg.Wait()

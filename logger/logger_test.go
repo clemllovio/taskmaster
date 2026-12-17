@@ -268,3 +268,12 @@ func TestLog_Concurrent(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+func TestLog_NilLogger(t *testing.T) {
+	var l *Logger
+
+	l.Debug("d")
+	l.Info("i %d", 1)
+	l.Warn("w")
+	l.Error("e")
+}

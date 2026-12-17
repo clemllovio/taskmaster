@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"taskmaster/config"
+	"taskmaster/logger"
 )
 
 type Process struct {
@@ -30,6 +31,7 @@ type Process struct {
 	startRetryCount 	int
 	backoffCancel		chan struct{}
 	stopSignal			syscall.Signal
+	log          		*logger.Logger
 }
 
 var stopSignals = map[config.StopSignal]syscall.Signal{
@@ -42,7 +44,7 @@ var stopSignals = map[config.StopSignal]syscall.Signal{
 	config.SigHup:  syscall.SIGHUP,
 }
 
-func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
+func newProcesses(name string, cfg config.ProgramConfig, log *logger.Logger) ([]*Process, error) {
 	numprocs := max(cfg.NumProcs, 1)
 	sig := stopSignals[cfg.StopSignal]
 
@@ -57,6 +59,7 @@ func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 			state: Stopped,
 			startRetryCount: 0,
 			stopSignal: sig,
+			log:		log,
 		})
 	}
 
