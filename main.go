@@ -6,7 +6,7 @@ import (
 	"strings"
 	"os/signal"
 	"syscall"
-	
+	"sync"
 
 	"taskmaster/config"
 	"taskmaster/manager"
@@ -39,16 +39,35 @@ func main() {
 	}
 	log.Info("configuration loaded from %s: %d program(s)", path, len(cfgs))
 
-	// 3. le shell
 	mgr, err := manager.New(cfgs, log)
 	if err != nil {
 		log.Error("manager: %v", err)
 		log.Close()
 		os.Exit(1)
 	}
+	
+	
+	var mu sync.Mutex
+	reload := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		
+		log.Info("reloading configuration from %q", path)
+		newCfgs, err := config.Load(path)
+		if err != nil {
+			log.Error("error while reloading: %v, old config is kept", err)
+			return fmt.Errorf("reload error: %w", err)
+		}
+		log.Info("configuration reloaded from %s: %d program(s)", path, len(newCfgs))
+		if err := mgr.Reload(newCfgs); err != nil {log.Error("reload error: %v", err); return fmt.Errorf("reload error: %w", err)}
+		return nil
+	}
+	
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	sigHupChan := make(chan os.Signal, 1)
+	signal.Notify(sigHupChan, syscall.SIGHUP)
 	
 	go func() {
 		sig := <-sigChan
@@ -63,13 +82,21 @@ func main() {
     	log.Close()
 		os.Exit(exitCode)
 	}()
+	
+	go func() {
+		for sig := range sigHupChan {
+			log.Info("signal received: %v", sig)
+			_ = reload()
+		}
+    	}()
 
 
 	if err := mgr.AutoStart(); err != nil  {
 		log.Error("manager: %v", err)
 	}
-
-	sh := shell.New(mgr, os.Stdin, os.Stdout)
+	
+	// 3. le shell
+	sh := shell.New(mgr, reload, os.Stdin, os.Stdout)
 	err = sh.Run()
 	if err != nil {
 		log.Error("shell: %v", err)
@@ -79,21 +106,7 @@ func main() {
 		log.Error("shutdown: %v", err)
 	}
 	
-	var mu sync.Mutex
-	reload := func() error {
-		mu.Lock()
-		defer mu.Unlock()
-		
-		log.Info("reloading configuration from %q", path)
-		newCfgs, err := config.Load(path)
-		if err != nil {
-			log.Error("error while reloading: %v, old config is kept", err)
-			return fmt.Errorf("reload error: %v", err)
-		}
-		log.Info("configuration reloaded from %s: %d program(s)", path, len(newCfgs))
-		if err := mgr.Reload(newCfgs); err != nil {log.Error("reload error: %v", err); return fmt.Errorf("reload error: %w", err)}
-		return nil
-	}
+
 
 	log.Info("taskmaster stopped")
 	log.Close()

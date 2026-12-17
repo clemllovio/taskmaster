@@ -90,8 +90,14 @@ func defaultStatuses() []manager.ProcessStatus {
 // run "tape" input dans un shell, et renvoie tout ce qu'il a affiché.
 func run(t *testing.T, mgr manager.Manager, input string) (string, error) {
 	t.Helper()
+	return runWithReload(t, mgr, nil, input)
+}
+
+// runWithReload fait comme run, mais donne au shell une fonction reload.
+func runWithReload(t *testing.T, mgr manager.Manager, reload func() error, input string) (string, error) {
+	t.Helper()
 	var out strings.Builder
-	sh := New(mgr, strings.NewReader(input), &out)
+	sh := New(mgr, reload, strings.NewReader(input), &out)
 
 	done := make(chan error, 1)
 	go func() { done <- sh.Run() }()
@@ -266,7 +272,7 @@ func (brokenReader) Read(p []byte) (int, error) { return 0, errBroken }
 
 func TestRun_ReadError(t *testing.T) {
 	var out strings.Builder
-	err := New(&fakeManager{}, brokenReader{}, &out).Run()
+	err := New(&fakeManager{}, nil, brokenReader{}, &out).Run()
 	if !errors.Is(err, errBroken) {
 		t.Errorf("Run() = %v, attendu l'erreur de lecture", err)
 	}
@@ -386,7 +392,7 @@ func TestHelp_ListsAllCommandsSorted(t *testing.T) {
 	}
 
 	// Une ligne par commande de la map (sans compter l'en-tête), dans l'ordre alphabétique.
-	sh := New(&fakeManager{}, strings.NewReader(""), &strings.Builder{})
+	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
 	var names []string
 	for _, line := range got[1:] {
 		names = append(names, strings.Fields(line)[0])
@@ -418,7 +424,7 @@ func TestHelp_ListsAllCommandsSorted(t *testing.T) {
 }
 
 func TestHelp_EveryCommandHasHelp(t *testing.T) {
-	sh := New(&fakeManager{}, strings.NewReader(""), &strings.Builder{})
+	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
 	for name, cmd := range sh.commands {
 		if strings.TrimSpace(cmd.help) == "" {
 			t.Errorf("la commande %q n'a pas de texte d'aide", name)
@@ -439,6 +445,7 @@ func TestUsageErrors(t *testing.T) {
 		{"status nginx", "usage: status"},
 		{"help status", "usage: help"},
 		{"exit now", "usage: exit"},
+		{"reload taskmaster.yaml", "usage: reload"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.input, func(t *testing.T) {
@@ -458,7 +465,7 @@ func TestUsageErrors(t *testing.T) {
 // ============================ start, stop, restart : enregistrement ============================
 
 func TestControlCommands_Registered(t *testing.T) {
-	sh := New(&fakeManager{}, strings.NewReader(""), &strings.Builder{})
+	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
 	for _, name := range []string{"start", "stop", "restart"} {
 		cmd, ok := sh.commands[name]
 		if !ok {
@@ -692,5 +699,108 @@ func TestControlCommands_ShellContinues(t *testing.T) {
 	}
 	if mgr.statusCalls != 1 {
 		t.Errorf("status n'a pas été exécuté après les erreurs")
+	}
+}
+
+// ============================ reload ============================
+
+// fakeReload compte ses appels et renvoie l'erreur choisie.
+type fakeReload struct {
+	calls int
+	err   error
+}
+
+func (f *fakeReload) reload() error {
+	f.calls++
+	return f.err
+}
+
+func TestReload_Registered(t *testing.T) {
+	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
+	cmd, ok := sh.commands["reload"]
+	if !ok {
+		t.Fatal(`la commande "reload" n'est pas dans la map de New`)
+	}
+	if strings.TrimSpace(cmd.help) == "" {
+		t.Error(`la commande "reload" n'a pas de texte d'aide`)
+	}
+}
+
+func TestReload_Success(t *testing.T) {
+	fr := &fakeReload{}
+	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload\nexit\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.calls != 1 {
+		t.Errorf("reload appelée %d fois, attendu 1", fr.calls)
+	}
+	got := strings.TrimSpace(outputs(out)[0])
+	if got != "configuration reloaded" {
+		t.Errorf("affichage = %q, attendu %q", got, "configuration reloaded")
+	}
+}
+
+func TestReload_Error(t *testing.T) {
+	fr := &fakeReload{err: errors.New("not implemented")}
+	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload\nexit\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := lines(outputs(out)[0])
+	if len(got) != 1 {
+		t.Fatalf("affichage = %q, attendu une seule ligne (erreur affichée deux fois ?)", got)
+	}
+	if !strings.HasPrefix(got[0], "reload: ERROR (") || !strings.Contains(got[0], "not implemented") {
+		t.Errorf("affichage = %q, attendu \"reload: ERROR (... not implemented ...)\"", got[0])
+	}
+	if strings.Contains(out, "configuration reloaded") {
+		t.Error(`"configuration reloaded" affiché alors que reload a échoué`)
+	}
+}
+
+// Avec des arguments, reload ne doit PAS être appelée.
+func TestReload_ArgsDoNotReload(t *testing.T) {
+	fr := &fakeReload{}
+	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload web\nexit\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.calls != 0 {
+		t.Errorf("reload appelée %d fois malgré l'argument en trop, attendu 0", fr.calls)
+	}
+	if got := strings.TrimSpace(outputs(out)[0]); got != "usage: reload" {
+		t.Errorf("affichage = %q, attendu %q", got, "usage: reload")
+	}
+}
+
+// Sans fonction reload (nil), le shell ne doit pas paniquer et doit continuer.
+func TestReload_NilFunc(t *testing.T) {
+	out, err := runWithReload(t, &fakeManager{}, nil, "reload\nhelp\nexit\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outs := outputs(out)
+	if len(outs) < 3 {
+		t.Fatalf("le shell s'est arrêté après reload : %q", out)
+	}
+	got := strings.TrimSpace(outs[0])
+	if got == "" || strings.Contains(got, "configuration reloaded") {
+		t.Errorf("affichage = %q, attendu un message d'erreur", got)
+	}
+}
+
+// Chaque "reload" tapé appelle la fonction une fois, et le shell continue après une erreur.
+func TestReload_Repeated(t *testing.T) {
+	fr := &fakeReload{err: errors.New("bad yaml")}
+	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload\nreload\nstatus\nexit\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.calls != 2 {
+		t.Errorf("reload appelée %d fois, attendu 2", fr.calls)
+	}
+	if len(outputs(out)) < 4 {
+		t.Errorf("le shell ne continue pas après une erreur de reload : %q", out)
 	}
 }

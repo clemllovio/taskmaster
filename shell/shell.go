@@ -26,17 +26,18 @@ type Shell struct {
 	in io.Reader
 	out io.Writer
 	commands map[string]command
+	reload func() error
 }
 
-func New(mgr manager.Manager, in io.Reader, out io.Writer) *Shell {
-	s := &Shell{mgr: mgr, in: in, out: out}
+func New(mgr manager.Manager, reload func() error, in io.Reader, out io.Writer) *Shell{
+	s := &Shell{mgr: mgr, in: in, out: out, reload: reload}
 	s.commands = map[string]command{
 		"status": {help: "show the state of all processes", run: s.cmdStatus},
 		"help":   {help: "list the available commands", run: s.cmdHelp},
 		"exit":   {help: "quit taskmaster", run: s.cmdExit},
 		"start":  {help: "start a program or process", run: s.cmdStart},
 		"stop":	  {help: "stop a program or process", run: s.cmdStop},
-		// "reload": {help: "reload changed configs", run: s.cmdRestart}
+		"reload": {help: "reload changed configs", run: s.cmdReload},
 		"restart":{help: "restart a program or process", run: s.cmdRestart}}	
 	return s
 }
@@ -187,5 +188,17 @@ func (s *Shell) cmdStop(args []string) error   {
 		return err
 	}
 	s.apply(cmds, s.mgr.Stop, "stopped")
+	return nil
+}
+
+func (s *Shell) cmdReload(args []string) error   {
+	if len(args) != 0 {
+		return errors.New("usage: reload")
+	}
+	if s.reload == nil {
+		return errors.New("reload function undefined")
+	}
+	if err := s.reload(); err != nil {fmt.Fprintf(s.out, "reload: ERROR (%s)\n", describe(err)); return nil}
+	fmt.Fprintf(s.out, "configuration reloaded\n")
 	return nil
 }
