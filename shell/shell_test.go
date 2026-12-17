@@ -694,3 +694,23 @@ func TestControlCommands_ShellContinues(t *testing.T) {
 		t.Errorf("status n'a pas été exécuté après les erreurs")
 	}
 }
+
+func TestSplitLine(t *testing.T) {
+	tests := []struct {
+		line    string
+		pos     int
+		done    []string
+		current string
+	}{
+		{"", 0, nil, ""},
+		{"st", 2, nil, "st"},
+		// ... les autres cas
+	}
+	for _, tc := range tests {
+		done, cur := splitLine([]rune(tc.line), tc.pos)
+		if !slices.Equal(done, tc.done) || cur != tc.current {
+			t.Errorf("%q (pos %d): got %v, %q; want %v, %q",
+				tc.line, tc.pos, done, cur, tc.done, tc.current)
+		}
+	}
+}

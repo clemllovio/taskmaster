@@ -69,7 +69,7 @@ func main() {
 		log.Error("manager: %v", err)
 	}
 
-	sh := shell.New(mgr, os.Stdin, os.Stdout)
+	sh := shell.New(mgr)
 	err = sh.Run()
 	if err != nil {
 		log.Error("shell: %v", err)

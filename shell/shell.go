@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"os"
+	"github.com/chzyer/readline"
 
 	"taskmaster/manager"
 )
@@ -23,13 +24,12 @@ type command struct {
 
 type Shell struct {
 	mgr manager.Manager
-	in io.Reader
-	out io.Writer
+	out	io.Writer
 	commands map[string]command
 }
 
-func New(mgr manager.Manager, in io.Reader, out io.Writer) *Shell {
-	s := &Shell{mgr: mgr, in: in, out: out}
+func New(mgr manager.Manager) *Shell {
+	s := &Shell{mgr: mgr, out: os.Stdout}
 	s.commands = map[string]command{
 		"status": {help: "show the state of all processes", run: s.cmdStatus},
 		"help":   {help: "list the available commands", run: s.cmdHelp},
@@ -41,20 +41,43 @@ func New(mgr manager.Manager, in io.Reader, out io.Writer) *Shell {
 	return s
 }
 
+// history duplicate ?
 func (s *Shell) Run() error {
-	scanner := bufio.NewScanner(s.in)
+	rl, err := readline.NewEx(&readline.Config{
+		Prompt:			 "\x1b[1m\x1b[32mtaskmaster> \x1b[0m",
+		HistoryFile:	 ".taskmaster_history",
+		HistoryLimit:    500,
+		InterruptPrompt: "^C",
+		EOFPrompt:       "exit",
+		AutoComplete: 	 &Completer{s: s},
+	})
+
+	if err != nil {
+		panic(err)
+	}
+	defer rl.Close()
+
+	s.out = rl.Stdout()
+
 	for {
-		fmt.Fprint(s.out, "taskmaster> ")
-		if !scanner.Scan() {
-			fmt.Fprintln(s.out)
-			break
+		line, err := rl.Readline()
+		if err != nil {
+			if errors.Is(err, readline.ErrInterrupt) {
+				continue
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
-		l := strings.Fields(scanner.Text())
+		
+		l := strings.Fields(line)
 		if len(l) == 0 {
 			continue
 		}
 		name := l[0]
 		args := l[1:]
+
 		cmd, ok := s.commands[name]
 		if !ok {
 			fmt.Fprintf(s.out, "unknown command %q (type \"help\" for the list)\n", name)
@@ -67,7 +90,6 @@ func (s *Shell) Run() error {
 			fmt.Fprintf(s.out, "%s\n", err)
 		}
 	}
-	return scanner.Err()
 }
 
 func (s *Shell) cmdStatus(args []string) error {
