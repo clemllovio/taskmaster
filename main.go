@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	// "time"
 
 	"taskmaster/config"
@@ -57,6 +58,22 @@ func main() {
 	
 	if err := mgr.Shutdown(); err != nil {
 		log.Error("shutdown: %v", err)
+	}
+	
+	var mu sync.Mutex
+	reload := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		
+		log.Info("reloading configuration from %q", path)
+		newCfgs, err := config.Load(path)
+		if err != nil {
+			log.Error("error while reloading: %v, old config is kept", err)
+			return fmt.Errorf("reload error: %v", err)
+		}
+		log.Info("configuration reloaded from %s: %d program(s)", path, len(newCfgs))
+		if err := mgr.Reload(newCfgs); err != nil {log.Error("reload error: %v", err); return fmt.Errorf("reload error: %w", err)}
+		return nil
 	}
 
 	log.Info("taskmaster stopped")
