@@ -139,19 +139,11 @@ func (s *Shell) cmdExit(args []string) error   {
 }
 
 func (s *Shell) resolveNames(cmd string, args []string) ([]string, error) {
-	var names []string
 	if len(args) == 0 {
 		return nil, fmt.Errorf("usage: %s <name>... | <program>:* | all", cmd)
 	}
 	
-	if slices.Contains(args, "all") {
-		processes := s.mgr.Status()
-		for _, proc := range processes {
-			names = append(names, proc.Name)
-		}
-		return names, nil
-	}
-	
+	var names []string
 	seen := make(map[string]bool)
 	for _, arg := range args {
 		if !seen[arg] {

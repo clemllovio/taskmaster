@@ -3,6 +3,7 @@ package manager
 import (
 	"strings"
 	"fmt"
+	"sort"
 )
 
 type target struct {
@@ -31,6 +32,17 @@ func (m *manager) getTargets(names[] string) ([]target, []error) {
 
 	for _, name := range names {
 		switch {
+		case name == "all":
+			progNames := make([]string, 0, len(m.programs))
+			for progName := range m.programs {
+				progNames = append(progNames, progName)
+			}
+			sort.Strings(progNames)
+			for _, progName := range progNames {
+				for _, process := range m.programs[progName].Processes {
+					add(process, false)
+				}
+			}
 		case strings.HasSuffix(name, ":*") :
 			progName := strings.TrimSuffix(name, ":*")
             prog, ok := m.programs[progName]
