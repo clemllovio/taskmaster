@@ -23,7 +23,9 @@ func (m *manager) AutoStart() error {
         if !prog.Cfg.AutoStart {
             continue
         }
-		//log
+		
+		
+		m.log.Info("autostart: starting program %q", name)
         if err := prog.Start(); err != nil {
             errs = append(errs, fmt.Errorf("autostart %s: %w", name, err))
         }

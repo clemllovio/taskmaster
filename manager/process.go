@@ -7,9 +7,9 @@ import (
 	"time"
 	"errors"
 	"syscall"
-	"fmt"
 
 	"taskmaster/config"
+	"taskmaster/logger"
 )
 
 type Process struct {
@@ -30,6 +30,7 @@ type Process struct {
 	startRetryCount 	int
 	backoffCancel		chan struct{}
 	stopSignal			syscall.Signal
+	log          		*logger.Logger
 }
 
 var stopSignals = map[config.StopSignal]syscall.Signal{
@@ -42,7 +43,7 @@ var stopSignals = map[config.StopSignal]syscall.Signal{
 	config.SigHup:  syscall.SIGHUP,
 }
 
-func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
+func newProcesses(name string, cfg config.ProgramConfig, log *logger.Logger) ([]*Process, error) {
 	numprocs := max(cfg.NumProcs, 1)
 	sig := stopSignals[cfg.StopSignal]
 
@@ -57,6 +58,7 @@ func newProcesses(name string, cfg config.ProgramConfig) ([]*Process, error) {
 			state: Stopped,
 			startRetryCount: 0,
 			stopSignal: sig,
+			log:		log,
 		})
 	}
 
@@ -67,9 +69,13 @@ func (p *Process) Start() error {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	
-	if p.state == Running || p.state == Starting || p.state == Backoff || p.state == Stopping {
-		return nil
+	switch p.state {
+	case Running, Starting, Backoff:
+		return ErrAlreadyRunning
+	case Stopping:
+		return ErrStopping
 	}
+
 
 	p.startRetryCount = 0
 	p.stopRequested = false
@@ -124,12 +130,13 @@ func (p *Process) Stop() error  {
 
 	done := p.done
 	sig := p.stopSignal
-	cmdProcess := p.cmd.Process
+	pid := p.pid
 
 	p.mutex.Unlock()
 
-	if err := cmdProcess.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return fmt.Errorf("%s: %w", p.Name, err)
+	p.log.Info("%s: stopping (signal %s, wait %ds)", p.Name, p.Cfg.StopSignal, p.Cfg.StopWaitSecs)
+	if err := syscall.Kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
 	}
 
 	timer := time.NewTimer(time.Duration(p.Cfg.StopWaitSecs)*time.Second)
@@ -137,13 +144,13 @@ func (p *Process) Stop() error  {
 
 	select {
 	case <-timer.C :
-		if err := cmdProcess.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return fmt.Errorf("%s: %w", p.Name, err)
+		p.log.Warn("%s: still alive after %ds, sending SIGKILL", p.Name, p.Cfg.StopWaitSecs)
+		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return err
 		}
 		<-done
 		return nil
 	case <-done :
 		return nil
 	}
-	return errors.New("not implemented") 
 }

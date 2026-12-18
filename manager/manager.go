@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sort"
 	"sync"
-	"strings"
 
 	"taskmaster/config"
 	"taskmaster/logger"
@@ -19,6 +18,7 @@ type Manager interface {
 	Reload(configs []config.ProgramConfig) error
 	Shutdown() error
 	AutoStart() error
+	Programs() []string
 }
 
 type manager struct {
@@ -40,9 +40,9 @@ func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
 	}
 
 	for _, cfg := range cfgs {
-		prog, err := newProgram(cfg.Name, cfg)
+		prog, err := newProgram(cfg.Name, cfg, log)
 		if err != nil {
-			return nil, fmt.Errorf("program %q: %w", cfg.Name, err)
+			return nil, err
 		}
 
 		m.programs[cfg.Name] = prog
@@ -58,34 +58,25 @@ func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Start(names []string) error { 
-    m.mutex.Lock()
-	defer m.mutex.Unlock()
+	m.log.Info("start requested: %q", names)
 
-	var errs []error
-    for _, name := range names {
-        if strings.HasSuffix(name, ":*") {
-            progName := strings.TrimSuffix(name, ":*")
-            prog, ok := m.programs[progName]
-            if !ok {
-                errs = append(errs, fmt.Errorf("unknown program: %q", progName))
-                continue
-            }
-			if err := prog.Start(); err != nil {
-				errs = append(errs, err)
-			}
+	m.mutex.Lock()
+    if m.shuttingDown {
+        m.mutex.Unlock()
+        return errors.New("taskmaster shutting down")
+    }
+    m.mutex.Unlock()
+
+    targets, errs := m.getTargets(names) 
+
+    for _, t := range targets {
+		err := t.process.Start()
+        if errors.Is(err, ErrAlreadyRunning) && !t.explicit {
             continue
         }
-
-        
-        process, ok := m.processes[name]
-        if !ok {
-            errs = append(errs, fmt.Errorf("unknown process: %q", name))
-            continue
+        if err != nil {
+            errs = append(errs, fmt.Errorf("%s: %w", t.process.Name, err))
         }
-        
-        if err := process.Start(); err != nil {
-				errs = append(errs, err)
-		}
     }
 
     return errors.Join(errs...)
@@ -106,6 +97,8 @@ func (m *manager) Status() []ProcessStatus {
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Stop(names []string) error { 
+	m.log.Info("stop requested: %q", names)
+	
     targets, errs := m.getTargets(names) 
 
 	stopErrs := make([]error, len(targets))
@@ -116,6 +109,9 @@ func (m *manager) Stop(names []string) error {
 			err := t.process.Stop()
 			if errors.Is(err, ErrNotRunning) && !t.explicit {
 				err = nil
+			}
+			if err != nil {
+				err = fmt.Errorf("%s: %w", t.process.Name, err)
 			}
 			stopErrs[i] = err
         })
@@ -170,6 +166,8 @@ func (m *manager) Shutdown() error {
 }
 
 func (m *manager) Restart(names []string) error {
+	m.log.Info("restart requested: %q", names)
+
     m.mutex.Lock()
 	if m.shuttingDown {
 		m.mutex.Unlock()
@@ -184,14 +182,26 @@ func (m *manager) Restart(names []string) error {
 	erro := make([]error, len(targets))
 	for index, targ := range targets {
 		wg.Go(func(){
-			if err := targ.process.Stop(); err != nil {
-				if err != ErrNotRunning {erro[index] = err; return}}
-			if err := targ.process.Start(); err != nil {erro[index] = err}
+			if err := targ.process.Stop(); err != nil && !errors.Is(err, ErrNotRunning) {
+				if err != ErrNotRunning {erro[index] = fmt.Errorf("%s: %w", targ.process.Name, err); return}}
+			if err := targ.process.Start(); err != nil {erro[index] = fmt.Errorf("%s: %w", targ.process.Name, err)}
 		})
 	}
 	wg.Wait()
 	errs = append(errs, erro...)
     return errors.Join(errs...)
+}
+
+func (m *manager) Programs() []string {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+
+	names := make([]string, 0, len(m.programs))
+	for name := range m.programs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 //Penser a reordonner les map pour le reload

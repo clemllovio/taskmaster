@@ -4,6 +4,7 @@
 
 taskmaster
 taskmaster.log
+.taskmaster_history
 
 # YAML files
 dev.yaml

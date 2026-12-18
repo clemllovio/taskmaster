@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,21 +15,22 @@ import (
 )
 
 // Lancer depuis la racine du repo :
-//   gotestsum --format testname ./shell/
-//   gotestsum --format testname -- -run Status ./shell/
-
-const prompt = "taskmaster> "
+//   go test ./shell/
+//   go test -run Status -v ./shell/
+//
+// Run() n'est pas teste ici : il depend de readline (terminal, fichier d'historique).
+// Les tests appellent directement les commandes de sh.commands, avec sh.out
+// redirige vers un buffer.
 
 // ============================ Un faux manager pour les tests ============================
 
-// fakeManager est un manager minimal, contrôlé par chaque test.
-// On n'utilise pas le vrai manager : on veut savoir EXACTEMENT ce que le shell
-// reçoit, et pouvoir simuler les erreurs du contrat avant qu'A les ait écrites.
+// fakeManager est un manager minimal, controle par chaque test.
+// On veut savoir EXACTEMENT ce que le shell recoit, et pouvoir simuler les erreurs.
 type fakeManager struct {
 	statuses    []manager.ProcessStatus
-	statusCalls int              // nombre d'appels à Status()
-	calls       []call           // appels reçus par Start, Stop et Restart, dans l'ordre
-	errs        map[string]error // nom → erreur à renvoyer pour ce nom
+	statusCalls int              // nombre d'appels a Status()
+	calls       []call           // appels recus par Start, Stop et Restart, dans l'ordre
+	errs        map[string]error // nom -> erreur a renvoyer pour ce nom
 }
 
 type call struct {
@@ -43,7 +45,7 @@ func (f *fakeManager) Status() []manager.ProcessStatus {
 	return f.statuses
 }
 
-// record note l'appel, puis renvoie les erreurs prévues pour ces noms (comme le vrai manager, avec errors.Join).
+// record note l'appel, puis renvoie les erreurs prevues pour ces noms (comme le vrai manager, avec errors.Join).
 func (f *fakeManager) record(method string, names []string) error {
 	f.calls = append(f.calls, call{method: method, names: slices.Clone(names)})
 	var errs []error
@@ -61,8 +63,24 @@ func (f *fakeManager) Restart(names []string) error                { return f.re
 func (f *fakeManager) Reload(configs []config.ProgramConfig) error { return nil }
 func (f *fakeManager) Shutdown() error                             { return nil }
 func (f *fakeManager) AutoStart() error                            { return nil }
+func (f *fakeManager) Programs() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range f.statuses {
+		prog := s.Name
+		if i := strings.LastIndex(prog, "_"); i > 0 && isDigits(prog[i+1:]) {
+			prog = prog[:i]
+		}
+		if !seen[prog] {
+			seen[prog] = true
+			out = append(out, prog)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
-// calledNames renvoie, à plat, tous les noms reçus par le manager.
+// calledNames renvoie, a plat, tous les noms recus par le manager.
 func (f *fakeManager) calledNames() []string {
 	var out []string
 	for _, c := range f.calls {
@@ -71,10 +89,11 @@ func (f *fakeManager) calledNames() []string {
 	return out
 }
 
-// Les erreurs telles que le manager doit les renvoyer d'après le contrat : emballées avec le nom.
-func unknownErr(name string) error { return fmt.Errorf("%q: %w", name, manager.ErrUnknownProgram) }
-func runningErr(name string) error { return fmt.Errorf("%q: %w", name, manager.ErrAlreadyRunning) }
-func stoppedErr(name string) error { return fmt.Errorf("%q: %w", name, manager.ErrNotRunning) }
+// Les erreurs telles que le vrai manager les renvoie (voir manager/targets.go et manager.go).
+func noSuchProcessErr(name string) error { return fmt.Errorf("%w: %q", manager.ErrNoSuchProcess, name) }
+func noSuchProgramErr(name string) error { return fmt.Errorf("%w: %q", manager.ErrNoSuchProgram, name) }
+func runningErr(name string) error       { return fmt.Errorf("%s: %w", name, manager.ErrAlreadyRunning) }
+func stoppedErr(name string) error       { return fmt.Errorf("%s: %w", name, manager.ErrNotRunning) }
 
 func defaultStatuses() []manager.ProcessStatus {
 	return []manager.ProcessStatus{
@@ -87,214 +106,76 @@ func defaultStatuses() []manager.ProcessStatus {
 
 // ============================ Helpers ============================
 
-// run "tape" input dans un shell, et renvoie tout ce qu'il a affiché.
-func run(t *testing.T, mgr manager.Manager, input string) (string, error) {
-	t.Helper()
-	return runWithReload(t, mgr, nil, input)
-}
-
-// runWithReload fait comme run, mais donne au shell une fonction reload.
-func runWithReload(t *testing.T, mgr manager.Manager, reload func() error, input string) (string, error) {
-	t.Helper()
+// newTestShell cree un shell dont la sortie est capturee dans un buffer.
+func newTestShell(mgr manager.Manager) (*Shell, *strings.Builder) {
 	var out strings.Builder
-	sh := New(mgr, reload, strings.NewReader(input), &out)
+	sh := New(mgr)
+	sh.out = &out
+	return sh, &out
+}
 
-	done := make(chan error, 1)
-	go func() { done <- sh.Run() }()
+// runCommand execute une commande de la map, comme le fait Run apres avoir decoupe la ligne.
+func runCommand(t *testing.T, sh *Shell, name string, args ...string) error {
+	t.Helper()
+	cmd, ok := sh.commands[name]
+	if !ok {
+		t.Fatalf("la commande %q n'existe pas", name)
+	}
+	return cmd.run(args)
+}
 
-	select {
-	case err := <-done:
-		return out.String(), err
-	case <-time.After(2 * time.Second):
-		t.Fatalf("Run() ne s'est pas terminé après 2s (boucle infinie ?)\nentrée : %q", input)
-		return "", nil
+// outputLines renvoie les lignes ecrites, sans la derniere ligne vide.
+func outputLines(out *strings.Builder) []string {
+	s := strings.TrimRight(out.String(), "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// ============================ New ============================
+
+func TestNew_RegistersAllCommands(t *testing.T) {
+	sh := New(&fakeManager{})
+
+	want := []string{"exit", "help", "restart", "start", "status", "stop"}
+	if got := slices.Sorted(maps.Keys(sh.commands)); !slices.Equal(got, want) {
+		t.Errorf("commandes = %q, attendu %q", got, want)
+	}
+	for name, cmd := range sh.commands {
+		if strings.TrimSpace(cmd.help) == "" {
+			t.Errorf("la commande %q n'a pas de texte d'aide", name)
+		}
+		if cmd.run == nil {
+			t.Errorf("la commande %q n'a pas de fonction run", name)
+		}
 	}
 }
 
-// outputs découpe l'affichage complet en morceaux : un par commande.
-// Le morceau i contient ce que la commande i a affiché (le prompt sert de séparateur).
-func outputs(out string) []string {
-	parts := strings.Split(out, prompt)
-	return parts[1:] // avant le premier prompt, il n'y a rien
-}
-
-// lines découpe un morceau en lignes, sans la dernière ligne vide.
-func lines(s string) []string {
-	return strings.Split(strings.TrimRight(s, "\n"), "\n")
-}
-
-// ============================ Run : la boucle ============================
-
-func TestRun_PromptThenExit(t *testing.T) {
-	out, err := run(t, &fakeManager{}, "exit\n")
-	if err != nil {
-		t.Fatalf("Run() = %v, attendu nil", err)
-	}
-	if out != prompt {
-		t.Errorf("affichage = %q, attendu seulement le prompt %q", out, prompt)
-	}
-}
-
-// Ctrl+D (fin de l'entrée) : le shell s'arrête proprement, avec un retour à la ligne.
-func TestRun_EOF(t *testing.T) {
-	out, err := run(t, &fakeManager{}, "")
-	if err != nil {
-		t.Fatalf("Run() = %v, attendu nil (Ctrl+D n'est pas une erreur)", err)
-	}
-	if out != prompt+"\n" {
-		t.Errorf("affichage = %q, attendu %q", out, prompt+"\n")
-	}
-}
-
-// Ctrl+D après quelques commandes, sans "exit".
-func TestRun_EOFAfterCommands(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses()}
-	out, err := run(t, mgr, "status\nhelp\n")
-	if err != nil {
-		t.Fatalf("Run() = %v, attendu nil", err)
-	}
-	if mgr.statusCalls != 1 {
-		t.Errorf("Status() appelé %d fois, attendu 1", mgr.statusCalls)
-	}
-	if !strings.HasSuffix(out, prompt+"\n") {
-		t.Errorf("l'affichage devrait finir par le prompt suivi d'un retour à la ligne : %q", out)
-	}
-}
-
-func TestRun_EmptyLines(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses()}
-	out, err := run(t, mgr, "\n   \n\t\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := strings.Repeat(prompt, 4); out != want {
-		t.Errorf("affichage = %q, attendu 4 prompts et rien d'autre : %q", out, want)
-	}
-	if mgr.statusCalls != 0 {
-		t.Error("une ligne vide ne doit exécuter aucune commande")
-	}
-}
-
-func TestRun_UnknownCommand(t *testing.T) {
-	out, err := run(t, &fakeManager{}, "bonjour\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	outs := outputs(out)
-	if len(outs) != 2 {
-		t.Fatalf("%d prompts, attendu 2 (le shell doit continuer après une commande inconnue) : %q", len(outs), out)
-	}
-	if !strings.Contains(outs[0], `unknown command "bonjour"`) {
-		t.Errorf("message = %q, attendu qu'il mentionne la commande inconnue", outs[0])
-	}
-	if !strings.HasSuffix(outs[0], "\n") {
-		t.Errorf("le message doit finir par un retour à la ligne : %q", outs[0])
-	}
-}
-
-// Une erreur de commande n'arrête pas le shell.
-func TestRun_ContinuesAfterError(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses()}
-	out, err := run(t, mgr, "status nginx\nstatus\nexit\n")
-	if err != nil {
-		t.Fatalf("Run() = %v : une erreur de commande ne doit pas arrêter le shell", err)
-	}
-	outs := outputs(out)
-	if len(outs) != 3 {
-		t.Fatalf("%d prompts, attendu 3 : %q", len(outs), out)
-	}
-	if strings.TrimSpace(outs[0]) != "usage: status" {
-		t.Errorf("1re commande : %q, attendu \"usage: status\"", outs[0])
-	}
-	if mgr.statusCalls != 1 {
-		t.Errorf("Status() appelé %d fois, attendu 1 (seulement pour le \"status\" valide)", mgr.statusCalls)
-	}
-}
-
-// Les espaces autour de la commande sont ignorés.
-func TestRun_ExtraSpaces(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses()}
-	if _, err := run(t, mgr, "   status   \nexit\n"); err != nil {
-		t.Fatal(err)
-	}
-	if mgr.statusCalls != 1 {
-		t.Errorf("\"   status   \" n'a pas exécuté status")
-	}
-}
-
-// Après exit, plus rien n'est exécuté.
-func TestRun_StopsAtExit(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses()}
-	out, err := run(t, mgr, "exit\nstatus\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mgr.statusCalls != 0 {
-		t.Error("status a été exécuté après exit")
-	}
-	if out != prompt {
-		t.Errorf("affichage = %q, attendu seulement le prompt", out)
-	}
-}
-
-func TestRun_ExitWithArgs(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses()}
-	out, err := run(t, mgr, "exit now\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	outs := outputs(out)
-	if len(outs) != 2 {
-		t.Fatalf("\"exit now\" a quitté le shell au lieu d'afficher une erreur d'usage : %q", out)
-	}
-	if strings.TrimSpace(outs[0]) != "usage: exit" {
-		t.Errorf("message = %q, attendu \"usage: exit\"", outs[0])
-	}
-}
-
-// Les commandes sont sensibles à la casse, comme dans un vrai shell.
-func TestRun_CaseSensitive(t *testing.T) {
-	out, err := run(t, &fakeManager{}, "STATUS\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, `unknown command "STATUS"`) {
-		t.Errorf("\"STATUS\" devrait être une commande inconnue : %q", out)
-	}
-}
-
-// Une vraie erreur de lecture doit être renvoyée par Run.
-type brokenReader struct{}
-
-var errBroken = errors.New("disque en feu")
-
-func (brokenReader) Read(p []byte) (int, error) { return 0, errBroken }
-
-func TestRun_ReadError(t *testing.T) {
-	var out strings.Builder
-	err := New(&fakeManager{}, nil, brokenReader{}, &out).Run()
-	if !errors.Is(err, errBroken) {
-		t.Errorf("Run() = %v, attendu l'erreur de lecture", err)
+func TestNew_DefaultOutputIsStdout(t *testing.T) {
+	if sh := New(&fakeManager{}); sh.out != os.Stdout {
+		t.Errorf("sh.out = %v, attendu os.Stdout", sh.out)
 	}
 }
 
 // ============================ status ============================
 
 func TestStatus_Table(t *testing.T) {
-	out, err := run(t, &fakeManager{statuses: defaultStatuses()}, "status\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(&fakeManager{statuses: defaultStatuses()})
+
+	if err := runCommand(t, sh, "status"); err != nil {
 		t.Fatal(err)
 	}
-	got := lines(outputs(out)[0])
+	got := outputLines(out)
 
 	if len(got) != 5 {
-		t.Fatalf("%d lignes, attendu 5 (en-tête + 4 process) :\n%s", len(got), strings.Join(got, "\n"))
+		t.Fatalf("%d lignes, attendu 5 (en-tete + 4 process) :\n%s", len(got), strings.Join(got, "\n"))
 	}
 	if f := strings.Fields(got[0]); !slices.Equal(f, []string{"NAME", "STATE", "DESC"}) {
-		t.Errorf("en-tête = %q", got[0])
+		t.Errorf("en-tete = %q", got[0])
 	}
 
-	// Chaque ligne : le nom, puis l'état, dans l'ordre reçu du manager.
+	// Chaque ligne : le nom, puis l'etat, dans l'ordre recu du manager.
 	want := []struct{ name, state string }{
 		{"cron", "FATAL"},
 		{"nginx", "RUNNING"},
@@ -308,21 +189,22 @@ func TestStatus_Table(t *testing.T) {
 		}
 	}
 
-	// La colonne STATE commence au même endroit sur toutes les lignes.
+	// La colonne STATE commence au meme endroit sur toutes les lignes.
 	col := strings.Index(got[0], "STATE")
 	for i, w := range want {
 		if idx := strings.Index(got[i+1], w.state); idx != col {
-			t.Errorf("ligne %q : STATE en colonne %d, attendu %d (colonnes mal alignées)", got[i+1], idx, col)
+			t.Errorf("ligne %q : STATE en colonne %d, attendu %d (colonnes mal alignees)", got[i+1], idx, col)
 		}
 	}
 }
 
 func TestStatus_RunningDescription(t *testing.T) {
-	out, err := run(t, &fakeManager{statuses: defaultStatuses()}, "status\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(&fakeManager{statuses: defaultStatuses()})
+
+	if err := runCommand(t, sh, "status"); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range lines(outputs(out)[0])[1:] {
+	for _, line := range outputLines(out)[1:] {
 		hasPID := strings.Contains(line, "pid")
 		switch {
 		case strings.HasPrefix(line, "nginx"):
@@ -336,24 +218,29 @@ func TestStatus_RunningDescription(t *testing.T) {
 }
 
 func TestStatus_NoProcesses(t *testing.T) {
-	out, err := run(t, &fakeManager{}, "status\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(&fakeManager{})
+
+	if err := runCommand(t, sh, "status"); err != nil {
 		t.Fatal(err)
 	}
-	got := lines(outputs(out)[0])
+	got := outputLines(out)
 	if len(got) != 1 || !strings.HasPrefix(got[0], "NAME") {
-		t.Errorf("sans process, attendu seulement l'en-tête : %q", got)
+		t.Errorf("sans process, attendu seulement l'en-tete : %q", got)
 	}
 }
 
-// status doit redemander l'état au manager à chaque fois (pas de cache).
+// status doit redemander l'etat au manager a chaque fois (pas de cache).
 func TestStatus_CallsManagerEachTime(t *testing.T) {
 	mgr := &fakeManager{statuses: defaultStatuses()}
-	if _, err := run(t, mgr, "status\nstatus\nstatus\nexit\n"); err != nil {
-		t.Fatal(err)
+	sh, _ := newTestShell(mgr)
+
+	for i := 0; i < 3; i++ {
+		if err := runCommand(t, sh, "status"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if mgr.statusCalls != 3 {
-		t.Errorf("Status() appelé %d fois, attendu 3", mgr.statusCalls)
+		t.Errorf("Status() appele %d fois, attendu 3", mgr.statusCalls)
 	}
 }
 
@@ -370,7 +257,7 @@ func TestFormatUptime(t *testing.T) {
 		{time.Hour + 2*time.Minute + 3*time.Second, "1:02:03"},
 		{59*time.Minute + 59*time.Second, "0:59:59"},
 		{25 * time.Hour, "25:00:00"},
-		{1900 * time.Millisecond, "0:00:01"}, // les fractions de seconde sont tronquées
+		{1900 * time.Millisecond, "0:00:01"}, // les fractions de seconde sont tronquees
 	}
 	for _, tc := range tests {
 		if got := formatUptime(tc.d); got != tc.want {
@@ -382,135 +269,185 @@ func TestFormatUptime(t *testing.T) {
 // ============================ help ============================
 
 func TestHelp_ListsAllCommandsSorted(t *testing.T) {
-	out, err := run(t, &fakeManager{}, "help\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(&fakeManager{})
+
+	if err := runCommand(t, sh, "help"); err != nil {
 		t.Fatal(err)
 	}
-	got := lines(outputs(out)[0])
+	got := outputLines(out)
 	if len(got) < 2 {
 		t.Fatalf("help n'affiche rien : %q", got)
 	}
+	if f := strings.Fields(got[0]); !slices.Equal(f, []string{"NAME", "HELP"}) {
+		t.Errorf("en-tete = %q", got[0])
+	}
 
-	// Une ligne par commande de la map (sans compter l'en-tête), dans l'ordre alphabétique.
-	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
+	// Une ligne par commande de la map (sans compter l'en-tete), dans l'ordre alphabetique.
 	var names []string
 	for _, line := range got[1:] {
 		names = append(names, strings.Fields(line)[0])
 	}
 	want := slices.Sorted(maps.Keys(sh.commands))
 	if !slices.Equal(names, want) {
-		t.Errorf("commandes listées = %q, attendu %q (toutes, triées)", names, want)
+		t.Errorf("commandes listees = %q, attendu %q (toutes, triees)", names, want)
 	}
 
-	// Chaque ligne contient le texte d'aide de sa commande.
-	for _, line := range got[1:] {
-		name := strings.Fields(line)[0]
-		if help := sh.commands[name].help; !strings.Contains(line, help) {
-			t.Errorf("ligne %q : texte d'aide %q absent", line, help)
-		}
-	}
-
-	// Les textes d'aide sont alignés.
+	// Chaque ligne contient le texte d'aide de sa commande, et ces textes sont alignes.
 	col := -1
 	for _, line := range got[1:] {
 		name := strings.Fields(line)[0]
-		idx := strings.Index(line, sh.commands[name].help)
+		help := sh.commands[name].help
+		idx := strings.Index(line, help)
+		if idx < 0 {
+			t.Errorf("ligne %q : texte d'aide %q absent", line, help)
+			continue
+		}
 		if col == -1 {
 			col = idx
 		} else if idx != col {
-			t.Errorf("ligne %q : aide en colonne %d, attendu %d (colonnes mal alignées)", line, idx, col)
+			t.Errorf("ligne %q : aide en colonne %d, attendu %d (colonnes mal alignees)", line, idx, col)
 		}
 	}
 }
 
-func TestHelp_EveryCommandHasHelp(t *testing.T) {
-	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
-	for name, cmd := range sh.commands {
-		if strings.TrimSpace(cmd.help) == "" {
-			t.Errorf("la commande %q n'a pas de texte d'aide", name)
-		}
-		if cmd.run == nil {
-			t.Errorf("la commande %q n'a pas de fonction run", name)
-		}
+// ============================ exit ============================
+
+func TestExit_ReturnsErrExit(t *testing.T) {
+	sh, out := newTestShell(&fakeManager{})
+
+	err := runCommand(t, sh, "exit")
+	if !errors.Is(err, errExit) {
+		t.Errorf("exit a renvoye %v, attendu errExit", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("exit ne doit rien afficher : %q", out.String())
 	}
 }
 
 // ============================ Erreurs d'usage ============================
 
+// status, help et exit n'acceptent aucun argument. Ce n'est pas errExit pour exit.
 func TestUsageErrors(t *testing.T) {
 	tests := []struct {
-		input string
-		want  string
+		cmd  string
+		args []string
+		want string
 	}{
-		{"status nginx", "usage: status"},
-		{"help status", "usage: help"},
-		{"exit now", "usage: exit"},
-		{"reload taskmaster.yaml", "usage: reload"},
+		{"status", []string{"nginx"}, "usage: status"},
+		{"help", []string{"status"}, "usage: help"},
+		{"exit", []string{"now"}, "usage: exit"},
 	}
 	for _, tc := range tests {
-		t.Run(tc.input, func(t *testing.T) {
+		t.Run(tc.cmd, func(t *testing.T) {
 			mgr := &fakeManager{statuses: defaultStatuses()}
-			out, err := run(t, mgr, tc.input+"\nexit\n")
-			if err != nil {
-				t.Fatal(err)
+			sh, out := newTestShell(mgr)
+
+			err := runCommand(t, sh, tc.cmd, tc.args...)
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("erreur = %v, attendu %q", err, tc.want)
 			}
-			outs := outputs(out)
-			if len(outs) < 1 || strings.TrimSpace(outs[0]) != tc.want {
-				t.Errorf("affichage = %q, attendu %q", out, tc.want)
+			if errors.Is(err, errExit) {
+				t.Error("une erreur d'usage ne doit pas quitter le shell")
+			}
+			if mgr.statusCalls != 0 {
+				t.Error("le manager ne doit pas etre appele quand l'usage est incorrect")
+			}
+			if out.Len() != 0 {
+				t.Errorf("affichage = %q, attendu rien (l'erreur est renvoyee, pas affichee)", out.String())
 			}
 		})
 	}
 }
 
-// ============================ start, stop, restart : enregistrement ============================
+// ============================ resolveNames ============================
 
-func TestControlCommands_Registered(t *testing.T) {
-	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
-	for _, name := range []string{"start", "stop", "restart"} {
-		cmd, ok := sh.commands[name]
-		if !ok {
-			t.Errorf("la commande %q n'est pas dans la map de New", name)
-			continue
-		}
-		if strings.TrimSpace(cmd.help) == "" {
-			t.Errorf("la commande %q n'a pas de texte d'aide", name)
-		}
-	}
-}
+func TestResolveNames(t *testing.T) {
+	sh := New(&fakeManager{})
 
-// ============================ start, stop, restart : cas normaux ============================
-
-// Chaque commande appelle la bonne méthode du manager, et affiche le bon message.
-func TestControlCommands_Success(t *testing.T) {
 	tests := []struct {
-		input, method, want string
+		name string
+		args []string
+		want []string
 	}{
-		{"start napper", "Start", "napper: started"},
-		{"stop napper", "Stop", "napper: stopped"},
-		{"restart napper", "Restart", "napper: restarted"},
+		{"un nom", []string{"nginx"}, []string{"nginx"}},
+		{"ordre conserve", []string{"web", "worker_0", "api"}, []string{"web", "worker_0", "api"}},
+		{"doublons retires, premiere occurrence gardee", []string{"a", "b", "a", "c", "b"}, []string{"a", "b", "c"}},
+		{"forme programme:* inchangee", []string{"sleeper:*"}, []string{"sleeper:*"}},
+		// Le shell n'expanse plus "all" : c'est le manager qui s'en charge.
+		{"all transmis tel quel", []string{"all"}, []string{"all"}},
+		{"all et un nom", []string{"nginx", "all"}, []string{"nginx", "all"}},
 	}
 	for _, tc := range tests {
-		t.Run(tc.input, func(t *testing.T) {
-			mgr := &fakeManager{}
-			out, err := run(t, mgr, tc.input+"\nexit\n")
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := sh.resolveNames("start", tc.args)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.TrimSuffix(outputs(out)[0], "\n"); got != tc.want {
-				t.Errorf("affichage = %q, attendu %q", got, tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("resolveNames(%q) = %q, attendu %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveNames_NoArgs(t *testing.T) {
+	sh := New(&fakeManager{})
+
+	for _, cmd := range []string{"start", "stop", "restart"} {
+		t.Run(cmd, func(t *testing.T) {
+			got, err := sh.resolveNames(cmd, nil)
+			if err == nil {
+				t.Fatalf("une erreur d'usage etait attendue, obtenu %q", got)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, "usage: "+cmd+" ") {
+				t.Errorf("message = %q, attendu qu'il commence par \"usage: %s \"", msg, cmd)
+			}
+			for _, form := range []string{"<name>", "<program>:*", "all"} {
+				if !strings.Contains(msg, form) {
+					t.Errorf("le message d'usage %q ne mentionne pas %q", msg, form)
+				}
+			}
+		})
+	}
+}
+
+// ============================ start, stop, restart ============================
+
+var controlCommands = []struct {
+	cmd, method, okMsg string
+}{
+	{"start", "Start", "started"},
+	{"stop", "Stop", "stopped"},
+	{"restart", "Restart", "restarted"},
+}
+
+// Chaque commande appelle la bonne methode du manager, et affiche le bon message.
+func TestControlCommands_Success(t *testing.T) {
+	for _, tc := range controlCommands {
+		t.Run(tc.cmd, func(t *testing.T) {
+			mgr := &fakeManager{}
+			sh, out := newTestShell(mgr)
+
+			if err := runCommand(t, sh, tc.cmd, "napper"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := outputLines(out), []string{"napper: " + tc.okMsg}; !slices.Equal(got, want) {
+				t.Errorf("affichage = %q, attendu %q", got, want)
 			}
 			if len(mgr.calls) != 1 || mgr.calls[0].method != tc.method {
-				t.Errorf("appels au manager = %+v, attendu un seul appel à %s", mgr.calls, tc.method)
+				t.Errorf("appels au manager = %+v, attendu un seul appel a %s", mgr.calls, tc.method)
 			}
 		})
 	}
 }
 
-// Le manager est appelé UN NOM À LA FOIS, et les lignes suivent l'ordre tapé.
+// Le manager est appele UN NOM A LA FOIS, et les lignes suivent l'ordre tape.
 func TestControlCommands_OneNamePerCall(t *testing.T) {
 	mgr := &fakeManager{}
-	out, err := run(t, mgr, "start web worker_0 sleeper:*\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(mgr)
+
+	if err := runCommand(t, sh, "start", "web", "worker_0", "sleeper:*"); err != nil {
 		t.Fatal(err)
 	}
 	if len(mgr.calls) != 3 {
@@ -522,98 +459,64 @@ func TestControlCommands_OneNamePerCall(t *testing.T) {
 		}
 	}
 	want := []string{"web: started", "worker_0: started", "sleeper:*: started"}
-	if got := lines(outputs(out)[0]); !slices.Equal(got, want) {
+	if got := outputLines(out); !slices.Equal(got, want) {
 		t.Errorf("affichage = %q, attendu %q", got, want)
 	}
 }
 
-// La forme programme:* est transmise telle quelle au manager.
-func TestControlCommands_ProgramGlob(t *testing.T) {
-	mgr := &fakeManager{}
-	if _, err := run(t, mgr, "stop sleeper:*\nexit\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got := mgr.calledNames(); !slices.Equal(got, []string{"sleeper:*"}) {
-		t.Errorf("noms reçus = %q, attendu [\"sleeper:*\"]", got)
-	}
-}
-
-// ============================ resolveNames : doublons et all ============================
-
 func TestControlCommands_Duplicates(t *testing.T) {
 	mgr := &fakeManager{}
-	out, err := run(t, mgr, "start nginx sleeper:* nginx sleeper:*\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(mgr)
+
+	if err := runCommand(t, sh, "start", "nginx", "sleeper:*", "nginx", "sleeper:*"); err != nil {
 		t.Fatal(err)
 	}
 	if got := mgr.calledNames(); !slices.Equal(got, []string{"nginx", "sleeper:*"}) {
-		t.Errorf("noms reçus = %q, attendu [nginx sleeper:*] (sans doublons, dans l'ordre tapé)", got)
+		t.Errorf("noms recus = %q, attendu [nginx sleeper:*] (sans doublons, dans l'ordre tape)", got)
 	}
-	if n := len(lines(outputs(out)[0])); n != 2 {
-		t.Errorf("%d lignes affichées, attendu 2", n)
+	if n := len(outputLines(out)); n != 2 {
+		t.Errorf("%d lignes affichees, attendu 2", n)
 	}
 }
 
-// all → tous les noms de process donnés par Status(), et jamais le mot "all" lui-même.
-func TestControlCommands_All(t *testing.T) {
-	want := []string{"cron", "nginx", "worker_0", "worker_1"}
-	for _, input := range []string{"stop all", "stop nginx all", "stop all ghost all"} {
-		t.Run(input, func(t *testing.T) {
+// "all" est transmis tel quel au manager (qui l'expanse), sans interroger Status().
+func TestControlCommands_AllIsForwarded(t *testing.T) {
+	for _, tc := range controlCommands {
+		t.Run(tc.cmd, func(t *testing.T) {
 			mgr := &fakeManager{statuses: defaultStatuses()}
-			out, err := run(t, mgr, input+"\nexit\n")
-			if err != nil {
+			sh, out := newTestShell(mgr)
+
+			if err := runCommand(t, sh, tc.cmd, "all"); err != nil {
 				t.Fatal(err)
 			}
-			got := mgr.calledNames()
-			if slices.Contains(got, "all") {
-				t.Fatalf("le mot \"all\" a été envoyé au manager : %q", got)
+			if got := mgr.calledNames(); !slices.Equal(got, []string{"all"}) {
+				t.Errorf("noms recus = %q, attendu [all]", got)
 			}
-			if !slices.Equal(got, want) {
-				t.Errorf("noms reçus = %q, attendu %q", got, want)
+			if mgr.statusCalls != 0 {
+				t.Errorf("Status() appele %d fois, attendu 0 (le shell n'expanse plus all)", mgr.statusCalls)
 			}
-			if n := len(lines(outputs(out)[0])); n != len(want) {
-				t.Errorf("%d lignes affichées, attendu %d", n, len(want))
+			if got, want := outputLines(out), []string{"all: " + tc.okMsg}; !slices.Equal(got, want) {
+				t.Errorf("affichage = %q, attendu %q", got, want)
 			}
 		})
 	}
 }
 
-// all sans aucun process : rien à faire, rien à afficher, pas d'erreur.
-func TestControlCommands_AllWithoutProcesses(t *testing.T) {
-	mgr := &fakeManager{}
-	out, err := run(t, mgr, "start all\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(mgr.calls) != 0 {
-		t.Errorf("appels au manager = %+v, attendu aucun", mgr.calls)
-	}
-	if outputs(out)[0] != "" {
-		t.Errorf("affichage = %q, attendu rien", outputs(out)[0])
-	}
-}
-
-// ============================ Erreurs d'usage ============================
-
 func TestControlCommands_Usage(t *testing.T) {
-	for _, cmd := range []string{"start", "stop", "restart"} {
-		t.Run(cmd, func(t *testing.T) {
+	for _, tc := range controlCommands {
+		t.Run(tc.cmd, func(t *testing.T) {
 			mgr := &fakeManager{}
-			out, err := run(t, mgr, cmd+"\nexit\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := strings.TrimSpace(outputs(out)[0])
-			if !strings.HasPrefix(got, "usage: "+cmd+" ") {
-				t.Errorf("affichage = %q, attendu un message qui commence par \"usage: %s\"", got, cmd)
-			}
-			for _, form := range []string{"<program>:*", "all"} {
-				if !strings.Contains(got, form) {
-					t.Errorf("le message d'usage %q ne mentionne pas %q", got, form)
-				}
+			sh, out := newTestShell(mgr)
+
+			err := runCommand(t, sh, tc.cmd)
+			if err == nil || !strings.HasPrefix(err.Error(), "usage: "+tc.cmd+" ") {
+				t.Fatalf("erreur = %v, attendu un message qui commence par \"usage: %s \"", err, tc.cmd)
 			}
 			if len(mgr.calls) != 0 {
-				t.Errorf("le manager a été appelé alors qu'il n'y avait aucun nom : %+v", mgr.calls)
+				t.Errorf("le manager a ete appele alors qu'il n'y avait aucun nom : %+v", mgr.calls)
+			}
+			if out.Len() != 0 {
+				t.Errorf("affichage = %q, attendu rien", out.String())
 			}
 		})
 	}
@@ -627,12 +530,13 @@ func TestDescribe(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"inconnu", unknownErr("ghost"), "no such process"},
-		{"déjà démarré", runningErr("nginx"), "already started"},
-		{"pas démarré", stoppedErr("nginx"), "not running"},
+		{"deja demarre", runningErr("nginx"), "already started"},
+		{"pas demarre", stoppedErr("nginx"), "not running"},
+		{"process inconnu", noSuchProcessErr("ghost"), "no such process"},
+		{"programme inconnu", noSuchProgramErr("ghost"), "no such program"},
 		{"sentinelle seule", manager.ErrNotRunning, "not running"},
-		{"emballée deux fois", fmt.Errorf("program: %w", runningErr("nginx")), "already started"},
-		{"dans un errors.Join", errors.Join(errors.New("autre"), unknownErr("ghost")), "no such process"},
+		{"emballee deux fois", fmt.Errorf("program: %w", runningErr("nginx")), "already started"},
+		{"dans un errors.Join", errors.Join(errors.New("autre"), noSuchProcessErr("ghost")), "no such process"},
 		{"erreur inconnue : message brut", errors.New("not implemented"), "not implemented"},
 	}
 	for _, tc := range tests {
@@ -644,163 +548,51 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
-// Les erreurs du manager s'affichent nom par nom, et les autres noms sont quand même traités.
+// Les erreurs du manager s'affichent nom par nom, et les autres noms sont quand meme traites.
 func TestControlCommands_ErrorsPerName(t *testing.T) {
 	mgr := &fakeManager{errs: map[string]error{
-		"nginx": runningErr("nginx"),
-		"ghost": unknownErr("ghost"),
+		"nginx":   runningErr("nginx"),
+		"ghost":   noSuchProcessErr("ghost"),
+		"ghost:*": noSuchProgramErr("ghost"),
 	}}
-	out, err := run(t, mgr, "start nginx ghost worker_0\nexit\n")
-	if err != nil {
-		t.Fatal(err)
+	sh, out := newTestShell(mgr)
+
+	// La commande elle-meme ne renvoie pas d'erreur : elle les affiche.
+	if err := runCommand(t, sh, "start", "nginx", "ghost", "ghost:*", "worker_0"); err != nil {
+		t.Fatalf("la commande a renvoye %v, attendu nil (les erreurs sont affichees)", err)
 	}
 	want := []string{
 		"nginx: ERROR (already started)",
 		"ghost: ERROR (no such process)",
+		"ghost:*: ERROR (no such program)",
 		"worker_0: started",
 	}
-	if got := lines(outputs(out)[0]); !slices.Equal(got, want) {
+	if got := outputLines(out); !slices.Equal(got, want) {
 		t.Errorf("affichage :\nobtenu  %q\nattendu %q", got, want)
 	}
 }
 
 func TestControlCommands_StopNotRunning(t *testing.T) {
 	mgr := &fakeManager{errs: map[string]error{"napper": stoppedErr("napper")}}
-	out, err := run(t, mgr, "stop napper\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(mgr)
+
+	if err := runCommand(t, sh, "stop", "napper"); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(outputs(out)[0]); got != "napper: ERROR (not running)" {
+	if got := strings.TrimSpace(out.String()); got != "napper: ERROR (not running)" {
 		t.Errorf("affichage = %q, attendu \"napper: ERROR (not running)\"", got)
 	}
 }
 
-// Une erreur que le shell ne connaît pas s'affiche telle quelle (ex. : le "not implemented" actuel d'A).
+// Une erreur que le shell ne connait pas s'affiche telle quelle.
 func TestControlCommands_RawError(t *testing.T) {
 	mgr := &fakeManager{errs: map[string]error{"web": errors.New("not implemented")}}
-	out, err := run(t, mgr, "restart web\nexit\n")
-	if err != nil {
+	sh, out := newTestShell(mgr)
+
+	if err := runCommand(t, sh, "restart", "web"); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(outputs(out)[0]); got != "web: ERROR (not implemented)" {
+	if got := strings.TrimSpace(out.String()); got != "web: ERROR (not implemented)" {
 		t.Errorf("affichage = %q, attendu \"web: ERROR (not implemented)\"", got)
-	}
-}
-
-// Les erreurs de commandes n'arrêtent pas le shell.
-func TestControlCommands_ShellContinues(t *testing.T) {
-	mgr := &fakeManager{statuses: defaultStatuses(), errs: map[string]error{"ghost": unknownErr("ghost")}}
-	out, err := run(t, mgr, "start ghost\nstop\nstatus\nexit\n")
-	if err != nil {
-		t.Fatalf("Run() = %v, attendu nil", err)
-	}
-	if n := len(outputs(out)); n != 4 {
-		t.Errorf("%d prompts, attendu 4 : le shell s'est arrêté trop tôt\n%q", n, out)
-	}
-	if mgr.statusCalls != 1 {
-		t.Errorf("status n'a pas été exécuté après les erreurs")
-	}
-}
-
-// ============================ reload ============================
-
-// fakeReload compte ses appels et renvoie l'erreur choisie.
-type fakeReload struct {
-	calls int
-	err   error
-}
-
-func (f *fakeReload) reload() error {
-	f.calls++
-	return f.err
-}
-
-func TestReload_Registered(t *testing.T) {
-	sh := New(&fakeManager{}, nil, strings.NewReader(""), &strings.Builder{})
-	cmd, ok := sh.commands["reload"]
-	if !ok {
-		t.Fatal(`la commande "reload" n'est pas dans la map de New`)
-	}
-	if strings.TrimSpace(cmd.help) == "" {
-		t.Error(`la commande "reload" n'a pas de texte d'aide`)
-	}
-}
-
-func TestReload_Success(t *testing.T) {
-	fr := &fakeReload{}
-	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fr.calls != 1 {
-		t.Errorf("reload appelée %d fois, attendu 1", fr.calls)
-	}
-	got := strings.TrimSpace(outputs(out)[0])
-	if got != "configuration reloaded" {
-		t.Errorf("affichage = %q, attendu %q", got, "configuration reloaded")
-	}
-}
-
-func TestReload_Error(t *testing.T) {
-	fr := &fakeReload{err: errors.New("not implemented")}
-	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := lines(outputs(out)[0])
-	if len(got) != 1 {
-		t.Fatalf("affichage = %q, attendu une seule ligne (erreur affichée deux fois ?)", got)
-	}
-	if !strings.HasPrefix(got[0], "reload: ERROR (") || !strings.Contains(got[0], "not implemented") {
-		t.Errorf("affichage = %q, attendu \"reload: ERROR (... not implemented ...)\"", got[0])
-	}
-	if strings.Contains(out, "configuration reloaded") {
-		t.Error(`"configuration reloaded" affiché alors que reload a échoué`)
-	}
-}
-
-// Avec des arguments, reload ne doit PAS être appelée.
-func TestReload_ArgsDoNotReload(t *testing.T) {
-	fr := &fakeReload{}
-	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload web\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fr.calls != 0 {
-		t.Errorf("reload appelée %d fois malgré l'argument en trop, attendu 0", fr.calls)
-	}
-	if got := strings.TrimSpace(outputs(out)[0]); got != "usage: reload" {
-		t.Errorf("affichage = %q, attendu %q", got, "usage: reload")
-	}
-}
-
-// Sans fonction reload (nil), le shell ne doit pas paniquer et doit continuer.
-func TestReload_NilFunc(t *testing.T) {
-	out, err := runWithReload(t, &fakeManager{}, nil, "reload\nhelp\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	outs := outputs(out)
-	if len(outs) < 3 {
-		t.Fatalf("le shell s'est arrêté après reload : %q", out)
-	}
-	got := strings.TrimSpace(outs[0])
-	if got == "" || strings.Contains(got, "configuration reloaded") {
-		t.Errorf("affichage = %q, attendu un message d'erreur", got)
-	}
-}
-
-// Chaque "reload" tapé appelle la fonction une fois, et le shell continue après une erreur.
-func TestReload_Repeated(t *testing.T) {
-	fr := &fakeReload{err: errors.New("bad yaml")}
-	out, err := runWithReload(t, &fakeManager{}, fr.reload, "reload\nreload\nstatus\nexit\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fr.calls != 2 {
-		t.Errorf("reload appelée %d fois, attendu 2", fr.calls)
-	}
-	if len(outputs(out)) < 4 {
-		t.Errorf("le shell ne continue pas après une erreur de reload : %q", out)
 	}
 }

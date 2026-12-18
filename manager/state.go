@@ -24,7 +24,7 @@ type ProcessStatus struct {
 func canTransition(current, next State) bool {
     switch current {
     case Stopped:
-        return next == Starting || next == Backoff || next == Fatal
+        return next == Starting
 
     case Starting:
         return next == Running || next == Backoff || next == Fatal ||
@@ -34,16 +34,16 @@ func canTransition(current, next State) bool {
         return next == Stopping || next == Exited
 
     case Backoff:
-        return next == Starting || next == Fatal || next == Stopped
+        return next == Starting ||  next == Stopped
 
     case Stopping:
         return next == Stopped
     
 	case Exited:
-        return next == Starting || next == Backoff || next == Fatal
+        return next == Starting
 
     case Fatal:
-        return next == Starting || next == Backoff || next == Fatal
+        return next == Starting 
 
     default:
         return false
@@ -52,9 +52,11 @@ func canTransition(current, next State) bool {
 
 func (p *Process) setStateLocked(nextState State) bool {
 	if !canTransition(p.state, nextState) {
+        p.log.Warn("%s: invalid state transition %s -> %s", p.Name, p.state, nextState)
 		return false
 	}
 
+    p.log.Debug("%s: %s -> %s", p.Name, p.state, nextState)
 	p.state = nextState
 	return true
 }

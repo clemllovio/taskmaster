@@ -2,8 +2,9 @@ package config
 
 import (
 	"fmt"
-	"strings"
 	"errors"
+
+	"taskmaster/cmdline"
 )
 
 type ValidationError struct{
@@ -27,7 +28,7 @@ func (c ProgramConfig) Validate() error {
 		})
 	}
 
-	if strings.TrimSpace(c.Cmd) == "" {
+	if _, _, err := cmdline.Split(c.Cmd); err != nil {
 		addErr("cmd", "must not be empty")
 	}
 	if c.NumProcs < 1 {

@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"os"
+	"github.com/chzyer/readline"
 
 	"taskmaster/manager"
 )
@@ -23,14 +24,15 @@ type command struct {
 
 type Shell struct {
 	mgr manager.Manager
-	in io.Reader
-	out io.Writer
+	out	io.Writer
 	commands map[string]command
+	rl       *readline.Instance
 	reload func() error
+
 }
 
-func New(mgr manager.Manager, reload func() error, in io.Reader, out io.Writer) *Shell{
-	s := &Shell{mgr: mgr, in: in, out: out, reload: reload}
+func New(mgr manager.Manager) *Shell {
+	s := &Shell{mgr: mgr, out: os.Stdout}
 	s.commands = map[string]command{
 		"status": {help: "show the state of all processes", run: s.cmdStatus},
 		"help":   {help: "list the available commands", run: s.cmdHelp},
@@ -42,20 +44,43 @@ func New(mgr manager.Manager, reload func() error, in io.Reader, out io.Writer) 
 	return s
 }
 
+// history duplicate ?
 func (s *Shell) Run() error {
-	scanner := bufio.NewScanner(s.in)
+	rl, err := readline.NewEx(&readline.Config{
+		Prompt:			 "\x1b[1m\x1b[32mtaskmaster> \x1b[0m",
+		HistoryFile:	 ".taskmaster_history",
+		HistoryLimit:    500,
+		InterruptPrompt: "^C",
+		EOFPrompt:       "exit",
+		AutoComplete: 	 &Completer{s: s},
+	})
+	if err != nil {
+		return err
+	}
+	s.rl = rl
+	defer rl.Close()
+
+	s.out = rl.Stdout()
+
 	for {
-		fmt.Fprint(s.out, "taskmaster> ")
-		if !scanner.Scan() {
-			fmt.Fprintln(s.out)
-			break
+		line, err := rl.Readline()
+		if err != nil {
+			if errors.Is(err, readline.ErrInterrupt) {
+				continue
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
-		l := strings.Fields(scanner.Text())
+		
+		l := strings.Fields(line)
 		if len(l) == 0 {
 			continue
 		}
 		name := l[0]
 		args := l[1:]
+
 		cmd, ok := s.commands[name]
 		if !ok {
 			fmt.Fprintf(s.out, "unknown command %q (type \"help\" for the list)\n", name)
@@ -68,7 +93,6 @@ func (s *Shell) Run() error {
 			fmt.Fprintf(s.out, "%s\n", err)
 		}
 	}
-	return scanner.Err()
 }
 
 func (s *Shell) cmdStatus(args []string) error {
@@ -118,19 +142,11 @@ func (s *Shell) cmdExit(args []string) error   {
 }
 
 func (s *Shell) resolveNames(cmd string, args []string) ([]string, error) {
-	var names []string
 	if len(args) == 0 {
 		return nil, fmt.Errorf("usage: %s <name>... | <program>:* | all", cmd)
 	}
 	
-	if slices.Contains(args, "all") {
-		processes := s.mgr.Status()
-		for _, proc := range processes {
-			names = append(names, proc.Name)
-		}
-		return names, nil
-	}
-	
+	var names []string
 	seen := make(map[string]bool)
 	for _, arg := range args {
 		if !seen[arg] {
@@ -153,14 +169,18 @@ func (s *Shell) apply(names []string, action func([]string) error, okMsg string)
 
 func describe(err error) string {
 	switch {
-		case errors.Is(err, manager.ErrAlreadyRunning) :
-			return "already started"
-		case errors.Is(err, manager.ErrNotRunning) :
-			return "not running"
-		case errors.Is(err, manager.ErrUnknownProgram) :
-			return "no such process"
-		default :
-			return err.Error()
+	case errors.Is(err, manager.ErrAlreadyRunning):
+		return "already started"
+	case errors.Is(err, manager.ErrStopping):
+		return "stopping, try again in a moment"
+	case errors.Is(err, manager.ErrNotRunning):
+		return "not running"
+	case errors.Is(err, manager.ErrNoSuchProgram):
+		return "no such program"
+	case errors.Is(err, manager.ErrNoSuchProcess):
+		return "no such process"
+	default:
+		return err.Error()
 	}
 }
 
@@ -201,4 +221,10 @@ func (s *Shell) cmdReload(args []string) error   {
 	if err := s.reload(); err != nil {fmt.Fprintf(s.out, "reload: ERROR (%s)\n", describe(err)); return nil}
 	fmt.Fprintf(s.out, "configuration reloaded\n")
 	return nil
+}
+
+func (s *Shell) Close() {
+	if s.rl != nil {
+		s.rl.Close()
+	}
 }
