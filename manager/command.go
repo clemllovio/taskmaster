@@ -45,13 +45,12 @@ func openLogFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
 }
 
-func closeLogFile(file *os.File) {
-	// var err error
-
-	if file != nil {
-		file.Close()
-		// log the error
+func closeLogFile(file *os.File) error {
+	if file == nil {
+		return nil
 	}
+
+	return file.Close()
 }
 
 func buildAndStartCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
@@ -60,13 +59,14 @@ func buildAndStartCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 		return nil, err
 	}
 
+	if cfg.Umask > 0o777 {
+		return nil, fmt.Errorf("%w: %04o", errInvalidUmask, cfg.Umask)
+	}
+
 	umaskMutex.Lock()
 	defer umaskMutex.Unlock()
 
 	if cfg.Umask >= 0 {
-		if cfg.Umask > 0o777 {
-			return nil, fmt.Errorf("invalid umask value: %04o", cfg.Umask)
-		}
 		oldUmask := syscall.Umask(cfg.Umask)
 		defer syscall.Umask(oldUmask)
 	}
@@ -75,13 +75,13 @@ func buildAndStartCmd(cfg config.ProgramConfig) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer closeLogFile(stdout)
+	defer func() { _ = closeLogFile(stdout) }()
 
 	stderr, err := openLogFile(cfg.StderrLogfile)
 	if err != nil {
 		return nil, err
 	}
-	defer closeLogFile(stderr)
+	defer func() { _ = closeLogFile(stderr) }()
 
 	if stdout != nil {
 		cmd.Stdout = stdout

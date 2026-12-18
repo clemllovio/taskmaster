@@ -4,6 +4,8 @@ import (
 	"strings"
 	"slices"
 	"maps"
+
+	"taskmaster/manager"
 )
 
 type Completer struct {
@@ -30,20 +32,43 @@ func splitLine(line []rune, pos int) (done []string, current string) {
 
 func (s *Shell) getNamesCompleter(string) []string {
 	names := []string{"all"}
-	seen := map[string]bool{}
+	statuses := s.mgr.Status()
 
-	for _, p := range s.mgr.Status() {
+	for _, p := range statuses {
 		names = append(names, p.Name)
-
-		if i := strings.LastIndex(p.Name, "_"); i > 0 {
-			group := p.Name[:i] + ":*"
-			if !seen[group] {
-				seen[group] = true
-				names = append(names, group)
-			}
+	}
+	for _, prog := range s.mgr.Programs() {
+		if countProcesses(statuses, prog) > 1 {
+			names = append(names, prog+":*")
 		}
 	}
 	return names
+}
+
+func countProcesses(statuses []manager.ProcessStatus, prog string) int {
+	n := 0
+	for _, p := range statuses {
+		if p.Name == prog {
+			n++
+			continue
+		}
+		if suffix, ok := strings.CutPrefix(p.Name, prog+"_"); ok && isDigits(suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func completerCandidates(done []string, current string, commands []string, names []string) []string {

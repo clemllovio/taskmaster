@@ -26,6 +26,7 @@ type Shell struct {
 	mgr manager.Manager
 	out	io.Writer
 	commands map[string]command
+	rl       *readline.Instance
 }
 
 func New(mgr manager.Manager) *Shell {
@@ -51,10 +52,10 @@ func (s *Shell) Run() error {
 		EOFPrompt:       "exit",
 		AutoComplete: 	 &Completer{s: s},
 	})
-
 	if err != nil {
-		panic(err)
+		return err
 	}
+	s.rl = rl
 	defer rl.Close()
 
 	s.out = rl.Stdout()
@@ -166,16 +167,18 @@ func (s *Shell) apply(names []string, action func([]string) error, okMsg string)
 
 func describe(err error) string {
 	switch {
-		case errors.Is(err, manager.ErrAlreadyRunning) :
-			return "already started"
-		case errors.Is(err, manager.ErrNotRunning) :
-			return "not running"
-		case errors.Is(err, manager.ErrUnknownProgram) :
-			return "no such program"
-		case errors.Is(err, manager.ErrNoSuchProcess):
-			return "no such process"
-		default :
-			return err.Error()
+	case errors.Is(err, manager.ErrAlreadyRunning):
+		return "already started"
+	case errors.Is(err, manager.ErrStopping):
+		return "stopping, try again in a moment"
+	case errors.Is(err, manager.ErrNotRunning):
+		return "not running"
+	case errors.Is(err, manager.ErrNoSuchProgram):
+		return "no such program"
+	case errors.Is(err, manager.ErrNoSuchProcess):
+		return "no such process"
+	default:
+		return err.Error()
 	}
 }
 
@@ -204,4 +207,10 @@ func (s *Shell) cmdStop(args []string) error   {
 	}
 	s.apply(cmds, s.mgr.Stop, "stopped")
 	return nil
+}
+
+func (s *Shell) Close() {
+	if s.rl != nil {
+		s.rl.Close()
+	}
 }

@@ -16,8 +16,11 @@ func (p *Process) handleStartFailureLocked() {
 		p.setStateLocked(Backoff)
 
 		delay := backoffDelay(p.startRetryCount)
+		p.log.Warn("%s: start failed, retry %d/%d in %s",
+			p.Name, p.startRetryCount, p.Cfg.StartRetries, delay)
         go p.backoff(cancel, delay)
 	} else {
+		p.log.Error("%s: giving up after %d attempt(s)", p.Name, p.startRetryCount)
 		p.setStateLocked(Fatal)
 	}
 }

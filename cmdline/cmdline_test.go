@@ -1,11 +1,11 @@
-package manager
+package cmdline
 
 import (
 	"slices"
 	"testing"
 )
 
-func TestSplitCmd(t *testing.T) {
+func TestSplit(t *testing.T) {
 	tests := []struct {
 		name string
 		cmd  string
@@ -81,21 +81,21 @@ func TestSplitCmd(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, gotArgs, err := splitCmd(tt.cmd)
+			got, gotArgs, err := Split(tt.cmd)
 			if err != nil {
-				t.Fatalf("splitCmd(%q) returned unexpected error: %v", tt.cmd, err)
+				t.Fatalf("split(%q) returned unexpected error: %v", tt.cmd, err)
 			}
 			if got != tt.want {
-				t.Errorf("splitCmd(%q) command = %q; want %q", tt.cmd, got, tt.want)
+				t.Errorf("split(%q) command = %q; want %q", tt.cmd, got, tt.want)
 			}
 			if !slices.Equal(gotArgs, tt.args) {
-				t.Errorf("splitCmd(%q) arguments = %#v; want %#v", tt.cmd, gotArgs, tt.args)
+				t.Errorf("split(%q) arguments = %#v; want %#v", tt.cmd, gotArgs, tt.args)
 			}
 		})
 	}
 }
 
-func TestSplitCmdErrors(t *testing.T) {
+func TestSplitErrors(t *testing.T) {
 	tests := []struct {
 		name string
 		cmd  string
@@ -104,46 +104,46 @@ func TestSplitCmdErrors(t *testing.T) {
 		{
 			name: "empty command",
 			cmd:  "",
-			want: errEmptyCmd,
+			want: ErrEmptyCmd,
 		},
 		{
 			name: "whitespace only command",
 			cmd:  " \t\n ",
-			want: errEmptyCmd,
+			want: ErrEmptyCmd,
 		},
 		{
 			name: "empty command from empty double quotes",
 			cmd:  `""`,
-			want: errEmptyCmd,
+			want: ErrEmptyCmd,
 		},
 		{
 			name: "trailing backslash",
 			cmd:  `echo hello\`,
-			want: errTrailingBackslash,
+			want: ErrTrailingBackslash,
 		},
 		{
 			name: "unclosed single quote",
 			cmd:  `echo 'hello`,
-			want: errUnclosedQuote,
+			want: ErrUnclosedQuote,
 		},
 		{
 			name: "unclosed double quote",
 			cmd:  `echo "hello`,
-			want: errUnclosedQuote,
+			want: ErrUnclosedQuote,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, args, err := splitCmd(tt.cmd)
+			got, args, err := Split(tt.cmd)
 			if err != tt.want {
-				t.Fatalf("splitCmd(%q) error = %v; want %v", tt.cmd, err, tt.want)
+				t.Fatalf("split(%q) error = %v; want %v", tt.cmd, err, tt.want)
 			}
 			if got != "" {
-				t.Errorf("splitCmd(%q) command = %q; want empty command", tt.cmd, got)
+				t.Errorf("split(%q) command = %q; want empty command", tt.cmd, got)
 			}
 			if args != nil {
-				t.Errorf("splitCmd(%q) arguments = %#v; want nil", tt.cmd, args)
+				t.Errorf("split(%q) arguments = %#v; want nil", tt.cmd, args)
 			}
 		})
 	}

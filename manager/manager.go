@@ -18,6 +18,7 @@ type Manager interface {
 	Reload(configs []config.ProgramConfig) error
 	Shutdown() error
 	AutoStart() error
+	Programs() []string
 }
 
 type manager struct {
@@ -57,6 +58,8 @@ func New(cfgs []config.ProgramConfig, log *logger.Logger) (Manager, error) {
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Start(names []string) error { 
+	m.log.Info("start requested: %q", names)
+
 	m.mutex.Lock()
     if m.shuttingDown {
         m.mutex.Unlock()
@@ -94,6 +97,8 @@ func (m *manager) Status() []ProcessStatus {
 
 // accept process_name, program_name:* and program_name:all
 func (m *manager) Stop(names []string) error { 
+	m.log.Info("stop requested: %q", names)
+	
     targets, errs := m.getTargets(names) 
 
 	stopErrs := make([]error, len(targets))
@@ -161,6 +166,8 @@ func (m *manager) Shutdown() error {
 }
 
 func (m *manager) Restart(names []string) error {
+	m.log.Info("restart requested: %q", names)
+
     m.mutex.Lock()
 	if m.shuttingDown {
 		m.mutex.Unlock()
@@ -183,6 +190,18 @@ func (m *manager) Restart(names []string) error {
 	wg.Wait()
 	errs = append(errs, erro...)
     return errors.Join(errs...)
+}
+
+func (m *manager) Programs() []string {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+
+	names := make([]string, 0, len(m.programs))
+	for name := range m.programs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 //Penser a reordonner les map pour le reload

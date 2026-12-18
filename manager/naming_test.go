@@ -1,6 +1,10 @@
 package manager
 
-import "testing"
+import (
+	"testing"
+	"time"
+	"errors"
+)
 
 func TestProcessName(t *testing.T) {
 	tests := []struct {
@@ -46,5 +50,20 @@ func TestProcessNameUnique(t *testing.T) {
 			t.Fatalf("nom %q genere pour les index %d et %d", name, prev, i)
 		}
 		seen[name] = i
+	}
+}
+
+func TestManagerStartWhileStopping(t *testing.T) {
+	mgr := newMgrTest(t, nil, mgrStubbornConfig("s", 1))
+	if err := mgr.Start([]string{"s"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	go func() { _ = mgr.Stop([]string{"s"}) }()
+	mgrExpectStates(t, mgr, map[string]State{"s": Stopping})
+
+	if err := mgr.Start([]string{"s"}); !errors.Is(err, ErrStopping) {
+		t.Errorf("Start() error = %v; want %v", err, ErrStopping)
 	}
 }

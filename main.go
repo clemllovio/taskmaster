@@ -47,21 +47,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	sh := shell.New(mgr)
+
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	
 	go func() {
 		sig := <-sigChan
 		log.Info("signal received: %v", sig)
-		
-		exitCode := 0
-		if err := mgr.Shutdown(); err != nil {
-			log.Error("shutdown: %v", err)
-			exitCode = 1
-		}
-		log.Info("taskmaster stopped")
-    	log.Close()
-		os.Exit(exitCode)
+		sh.Close()
 	}()
 
 
@@ -69,7 +63,6 @@ func main() {
 		log.Error("manager: %v", err)
 	}
 
-	sh := shell.New(mgr)
 	err = sh.Run()
 	if err != nil {
 		log.Error("shell: %v", err)

@@ -909,6 +909,7 @@ func TestManagerShutdownError(t *testing.T) {
 	web := m.processes["web"]
 	web.mutex.Lock()
 	web.state = Running
+	web.pid = -1 
 	web.cmd = &exec.Cmd{Process: &os.Process{}}
 	web.done = make(chan struct{})
 	web.mutex.Unlock()
