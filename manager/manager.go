@@ -203,6 +203,3 @@ func (m *manager) Programs() []string {
 	sort.Strings(names)
 	return names
 }
-
-//Penser a reordonner les map pour le reload
-func (m *manager) Reload(cfgs []config.ProgramConfig) error { return errors.New("not implemented") }

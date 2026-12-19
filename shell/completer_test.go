@@ -161,7 +161,7 @@ func TestCompleterDo(t *testing.T) {
 	}{
 		{"debut de commande", "sta", []string{"rt ", "tus "}, 3},
 		{"commande unique", "he", []string{"lp "}, 2},
-		{"toutes les commandes", "", []string{"exit ", "help ", "restart ", "start ", "status ", "stop "}, 0},
+		{"toutes les commandes", "", []string{"exit ", "help ", "reload ", "restart ", "start ", "status ", "stop "}, 0},
 		{"debut d'un nom", "start ng", []string{"inx "}, 2},
 		{"tous les noms", "start ", []string{"all ", "cron ", "nginx ", "worker:* ", "worker_0 ", "worker_1 "}, 0},
 		{"prefixe commun", "stop worker_", []string{"0 ", "1 "}, 7},
