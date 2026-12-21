@@ -138,7 +138,7 @@ func outputLines(out *strings.Builder) []string {
 func TestNew_RegistersAllCommands(t *testing.T) {
 	sh := New(&fakeManager{})
 
-	want := []string{"exit", "help", "restart", "start", "status", "stop"}
+	want := []string{"exit", "help",  "reload", "restart", "start", "status", "stop"}
 	if got := slices.Sorted(maps.Keys(sh.commands)); !slices.Equal(got, want) {
 		t.Errorf("commandes = %q, attendu %q", got, want)
 	}
