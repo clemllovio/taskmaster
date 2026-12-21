@@ -28,6 +28,7 @@ type Shell struct {
 	commands map[string]command
 	rl       *readline.Instance
 	reload func() error
+	color bool
 
 }
 
@@ -62,6 +63,9 @@ func (s *Shell) Run() error {
 
 	s.out = rl.Stdout()
 
+	_, noColor := os.LookupEnv("NO_COLOR")
+	s.color = !noColor && readline.IsTerminal(int(os.Stdout.Fd()))
+
 	for {
 		line, err := rl.Readline()
 		if err != nil {
@@ -95,12 +99,40 @@ func (s *Shell) Run() error {
 	}
 }
 
-func (s *Shell) cmdStatus(args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: status")
+func colorState(state manager.State) string {
+	padded := fmt.Sprintf("%-8s", state)
+
+	var code string
+	switch state {
+	case manager.Running:
+		code = "32"
+	case manager.Starting, manager.Backoff, manager.Stopping:
+		code = "33"
+	case manager.Fatal:
+		code = "31"
+	case manager.Stopped, manager.Exited:
+		code = "90"
+	default:
+		return padded
 	}
-	list := s.mgr.Status()
-	
+
+	return "\x1b[" + code + "m" + padded + "\x1b[0m"
+}
+
+func (s *Shell) cmdStatus(args []string) error {
+	var	names []string
+	if len(args) != 0 {
+		var err error
+		names, err = s.resolveNames("status", args)
+		if err != nil {
+			return err
+		}
+	} else {
+		names = []string{"all"}
+	}
+
+	list, statusErr := s.mgr.Status(names)
+
 	w := tabwriter.NewWriter(s.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tSTATE\tDESC")
 	for _, p := range list {
@@ -108,10 +140,16 @@ func (s *Shell) cmdStatus(args []string) error {
 		if p.State == manager.Running {
 			desc = fmt.Sprintf("pid %d, uptime %s", p.PID, formatUptime(p.Uptime))
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n", p.Name, p.State, desc)
+		state := fmt.Sprintf("%-8s", p.State)
+		if s.color {
+			state = colorState(p.State)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\n", p.Name, state, desc)
 	} 
-	w.Flush()
-	return nil
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return statusErr
 }
 
 func formatUptime(d time.Duration) string { 
@@ -142,7 +180,7 @@ func (s *Shell) cmdExit(args []string) error   {
 }
 
 func (s *Shell) resolveNames(cmd string, args []string) ([]string, error) {
-	if len(args) == 0 {
+	if len(args) == 0 && cmd != "status" {
 		return nil, fmt.Errorf("usage: %s <name>... | <program>:* | all", cmd)
 	}
 	

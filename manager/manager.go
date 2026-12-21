@@ -11,7 +11,7 @@ import (
 )
 
 type Manager interface {
-	Status() []ProcessStatus
+	Status(names []string) ([]ProcessStatus, error)
 	Start(names []string) error
 	Stop(names []string) error
 	Restart(names []string) error
@@ -82,17 +82,17 @@ func (m *manager) Start(names []string) error {
     return errors.Join(errs...)
 }
 
-func (m *manager) Status() []ProcessStatus {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
+func (m *manager) Status(names []string) ([]ProcessStatus, error) {
+	targets, errs := m.getTargets(names) 
 
 	var all []ProcessStatus
-	for _, prog := range m.programs {
-		all = append(all, prog.Status()...)
+	for _, t := range targets {
+		all = append(all, t.process.Status())
 	}
 
 	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
-	return all
+
+	return all, errors.Join(errs...)
 }
 
 // accept process_name, program_name:* and program_name:all
