@@ -12,7 +12,7 @@ type Completer struct {
 	s	*Shell
 }
 
-var takesNames = map[string]bool{"start": true, "stop": true, "restart": true}
+var takesNames = map[string]bool{"start": true, "stop": true, "restart": true, "status": true}
 
 func splitLine(line []rune, pos int) (done []string, current string) {
 	if pos > len(line) {
@@ -32,7 +32,10 @@ func splitLine(line []rune, pos int) (done []string, current string) {
 
 func (s *Shell) getNamesCompleter(string) []string {
 	names := []string{"all"}
-	statuses := s.mgr.Status()
+	statuses, err := s.mgr.Status(names)
+	if err != nil {
+		return nil
+	}
 
 	for _, p := range statuses {
 		names = append(names, p.Name)
