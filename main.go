@@ -30,9 +30,9 @@ func main() {
 		path = os.Args[1]
 	}
 
-	// if check {
-	// 	os.Exit(Check(path))
-	// }
+	if check {
+		os.Exit(runCheck(path))
+	}
 
 	// 1. le logger, en premier
 	log, err := logger.Open("taskmaster.log", logger.Info)
@@ -119,4 +119,32 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+}
+
+func runCheck(path string) int {
+	cfgs, errs, fatal := config.LoadAll(path)
+	if fatal != nil {
+		msg := strings.ReplaceAll(fatal.Error(), "\n", "\n  ")
+		fmt.Fprintf(os.Stderr, "taskmaster: %v\n", msg)
+		return 1
+	}
+
+	if len(errs) > 0 {
+		for _, err := range errs {
+			fmt.Fprintf(os.Stderr, "taskmaster: %v\n", err)
+		}
+		return 1
+	}
+
+	issues := config.IssuesFromErrors(errs)
+	issues = append(issues, config.Check(cfgs)...)
+	for _, issue := range issues {
+		fmt.Println(issue)
+	}
+	if config.HasErrors(issues) {
+		return 1
+	}
+	
+	fmt.Printf("taskmaster: configuration file %s is valid\n", path)
+	return 0
 }
