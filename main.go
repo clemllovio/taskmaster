@@ -15,10 +15,24 @@ import (
 )
 
 func main() {
+
+	args := os.Args[1:]
+	check := len(args) > 0 && args[0] == "check"
+	if check {
+		if len(args) > 2 {
+			fmt.Fprintln(os.Stderr, "usage: taskmaster [check] [file]")
+			os.Exit(2)
+		}
+	}
+
 	path := "taskmaster.yaml"
-	if len(os.Args) > 1 {
+	if len(os.Args) == 1 {
 		path = os.Args[1]
 	}
+
+	// if check {
+	// 	os.Exit(Check(path))
+	// }
 
 	// 1. le logger, en premier
 	log, err := logger.Open("taskmaster.log", logger.Info)
