@@ -158,3 +158,15 @@ func checkLogfile(path string) error {
 
 	return nil
 }
+
+func IssuesFromErrors(errs []error) []Issue {
+	var issues []Issue
+	
+	for _, err := range errs {
+		issues = append(issues, Issue{
+			Severity: Error,
+			Reason:   err.Error(),
+		})
+	}
+	return issues
+}
