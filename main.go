@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 	"sync"
+	"slices"
 
 	"taskmaster/config"
 	"taskmaster/manager"
@@ -19,15 +20,16 @@ func main() {
 	args := os.Args[1:]
 	check := len(args) > 0 && args[0] == "check"
 	if check {
-		if len(args) > 2 {
+		args = args[1:]
+	}
+	if len(args) > 1 {
 			fmt.Fprintln(os.Stderr, "usage: taskmaster [check] [file]")
 			os.Exit(2)
-		}
 	}
 
 	path := "taskmaster.yaml"
-	if len(os.Args) == 1 {
-		path = os.Args[1]
+	if len(args) == 1 {
+		path = args[0]
 	}
 
 	if check {
@@ -121,6 +123,28 @@ func main() {
 	}
 }
 
+// func runCheck(path string) int {
+// 	cfgs, errs, fatal := config.LoadAll(path)
+// 	if fatal != nil {
+// 		msg := strings.ReplaceAll(fatal.Error(), "\n", "\n  ")
+// 		fmt.Fprintf(os.Stderr, "taskmaster: %v\n", msg)
+// 		return 1
+// 	}
+
+// 	issues := config.IssuesFromErrors(errs)
+// 	issues = append(issues, config.Check(cfgs)...)
+// 	for _, issue := range issues {
+// 		fmt.Println(issue)
+// 	}
+// 	if config.HasErrors(issues) {
+// 		return 1
+// 	}
+	
+// 	fmt.Printf("taskmaster: configuration file %s is valid\n", path)
+// 	return 0
+// }
+
+
 func runCheck(path string) int {
 	cfgs, errs, fatal := config.LoadAll(path)
 	if fatal != nil {
@@ -128,23 +152,41 @@ func runCheck(path string) int {
 		fmt.Fprintf(os.Stderr, "taskmaster: %v\n", msg)
 		return 1
 	}
-
-	if len(errs) > 0 {
-		for _, err := range errs {
-			fmt.Fprintf(os.Stderr, "taskmaster: %v\n", err)
-		}
-		return 1
+ 
+	for _, c := range cfgs {
+		fmt.Println(c.Format())
 	}
-
+ 
 	issues := config.IssuesFromErrors(errs)
 	issues = append(issues, config.Check(cfgs)...)
+
+	slices.SortStableFunc(issues, func(a, b config.Issue) int {
+		return strings.Compare(a.Program, b.Program)
+	})
+
+	last := "\x00"
 	for _, issue := range issues {
+		if issue.Program != last {
+			if last != "\x00" {
+				fmt.Println()
+			}
+			last = issue.Program
+		}
 		fmt.Println(issue)
 	}
-	if config.HasErrors(issues) {
+
+	nErr, nWarn := 0, 0
+	for _, i := range issues {
+		if i.Severity == config.Error {
+			nErr++
+		} else {
+			nWarn++
+		}
+	}
+	if nErr > 0 {
+		fmt.Printf("\n%s: %d error(s), %d warning(s)\n", path, nErr, nWarn)
 		return 1
 	}
-	
-	fmt.Printf("taskmaster: configuration file %s is valid\n", path)
+	fmt.Printf("\n%s: configuration OK (%d warning(s))\n", path, nWarn)
 	return 0
 }
