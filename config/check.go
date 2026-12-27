@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"slices"
+	"errors"
 
 	"taskmaster/cmdline"
 )
@@ -17,6 +18,11 @@ type Severity int
 const (
 	Warn Severity = iota
 	Error
+)
+
+const (
+	wOK = 0x2
+	xOK = 0x1
 )
 
 func (s Severity) String() string {
@@ -113,11 +119,10 @@ func checkExecutable(command, workingDir string, dirOK bool) error {
 		return err
 	}
 
-	if !dirOK {
-		return nil
-	}
-
-	if strings.ContainsRune(prog, '/') && !filepath.IsAbs(prog) {
+	if strings.ContainsRune(prog, '/') && !filepath.IsAbs(prog) && workingDir != ""{
+		if !dirOK {
+			return nil
+		}
 		prog := filepath.Join(workingDir, prog)
 
 		if !strings.ContainsRune(prog, '/') {
@@ -138,7 +143,7 @@ func checkLogfile(path string) error {
 		if info.IsDir() {
 			return fmt.Errorf("path %s is a directory", path)
 		}
-		if err := syscall.Access(path, syscall.O_WRONLY); err != nil {
+		if err := syscall.Access(path, wOK); err != nil {
 			return fmt.Errorf("path %s is not writable: %w", path, err)
 		}
 		return nil
@@ -152,8 +157,8 @@ func checkLogfile(path string) error {
 	if err := checkDir(dir); err != nil {
 		return err
 	}
-	if err := syscall.Access(dir, syscall.O_WRONLY); err != nil {
-		return fmt.Errorf("path %s is not writable: %w", path, err)
+	if err := syscall.Access(dir, wOK|xOK); err != nil {
+		return fmt.Errorf("directory %s is not writable: %w", dir, err)
 	}
 
 	return nil
@@ -161,12 +166,26 @@ func checkLogfile(path string) error {
 
 func IssuesFromErrors(errs []error) []Issue {
 	var issues []Issue
-	
+	var walk func(error)
+	walk = func(err error) {
+		if err == nil {
+			return
+		}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, inner := range joined.Unwrap() {
+				walk(inner)
+			}
+			return
+		}
+		var ve *ValidationError
+		if errors.As(err, &ve) {
+			issues = append(issues, Issue{Error, ve.Program, ve.Field, ve.Reason})
+			return
+		}
+		issues = append(issues, Issue{Severity: Error, Reason: err.Error()})
+	}
 	for _, err := range errs {
-		issues = append(issues, Issue{
-			Severity: Error,
-			Reason:   err.Error(),
-		})
+		walk(err)
 	}
 	return issues
 }

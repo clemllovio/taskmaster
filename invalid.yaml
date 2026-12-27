@@ -1,0 +1,23 @@
+programs:
+  broken_system:
+    cmd: "/nope/absent --flag"
+    workingdir: /tmp/dossier_absent
+    umask: 22
+    stdout_logfile: /tmp/dossier_absent/out.log
+    stderr_logfile: /tmp
+
+  zero_procs:
+    cmd: "/bin/sleep 10"
+    numprocs: 0
+
+  bad_values:
+    cmd: ""
+    autorestart: nawak
+    stopsignal: SIGTERM
+    stopwaitsecs: 0
+    exitcodes:
+      - 0
+      - 256
+
+  fine:
+    cmd: "/bin/sleep 10"
